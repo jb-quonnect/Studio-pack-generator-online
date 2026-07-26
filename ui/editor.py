@@ -1,496 +1,388 @@
 """
-Studio Pack Generator Online - Pack Editor UI
+Studio Pack Generator Online - Éditeur du pack généré
 
-Provides editing capabilities for the generated pack:
-- Rename episodes/menus
-- Reorder items with up/down buttons
-- Delete items
-- Regenerate navigation audio after changes
+Permet, après génération, de renommer / réordonner / déplacer / retirer les
+histoires et les chapitres, et de changer les images.
+
+Toutes les modifications sont **différées** : elles s'accumulent dans
+l'organiseur (cf. `ui/organizer.py`) et ne sont écrites qu'au clic sur
+« Appliquer ». L'application ne rafistole pas le story.json : elle **reconstruit
+le pack** via `PackBuilder` à partir des assets déjà convertis. Le câblage des
+transitions (controlSettings, optionIndex, homeTransition) reste donc celui,
+éprouvé, de la génération — cf. docs/LUNII-FORMAT.md §7.
 """
 
-import streamlit as st
-from typing import List, Dict, Any, Optional
 import os
-import json
+from typing import List, Optional, Tuple
 
-from modules.story_generator import StoryPack, StageNode, ActionNode, load_story_pack
+import streamlit as st
+
+from modules.story_generator import StoryPack, StageNode
+from ui.organizer import (
+    OrgFolder, OrgItem, OrgState, ROOT, init_state as org_init, render_organizer,
+)
+
+NS = "pack"  # espace de noms de l'organiseur pour le pack généré
 
 
-def get_editable_structure(pack: StoryPack) -> List[Dict[str, Any]]:
+# ── Pack ↔ organiseur ────────────────────────────────────────────────────────
+
+def _asset_name(path: Optional[str]) -> Optional[str]:
+    """« assets/ab12.mp3 » → « ab12.mp3 » (ce qu'attend TreeNode.*_asset)."""
+    return os.path.basename(path) if path else None
+
+
+def _pack_to_org(pack: StoryPack) -> Tuple[List[OrgItem], List[OrgFolder], Optional[StageNode]]:
     """
-    Extract an editable tree structure from the pack.
-    
-    Returns a list of nodes with their hierarchy information.
+    Parcourt le graphe du pack et en extrait la structure éditable.
+
+    Le graphe généré est : entrypoint → « Choisis une histoire » → menus/histoires.
+    On repart donc du nœud intermédiaire pour lister le contenu réel du pack.
     """
-    nodes = []
-    
-    # Find entrypoint
-    entrypoint = None
-    for node in pack.stage_nodes:
-        if node.type == 'entrypoint':
-            entrypoint = node
-            break
-    
+    nodes = {n.uuid: n for n in pack.stage_nodes}
+    actions = {a.id: a for a in pack.action_nodes}
+
+    entrypoint = next((n for n in pack.stage_nodes if n.type == 'entrypoint'), None)
     if not entrypoint:
-        return nodes
-    
-    # Build action map
-    action_map = {action.id: action for action in pack.action_nodes}
-    node_map = {node.uuid: node for node in pack.stage_nodes}
-    
-    def traverse(node: StageNode, depth: int = 0, parent_action_id: str = None):
-        node_info = {
-            'uuid': node.uuid,
-            'name': node.name,
-            'type': node.type,
-            'depth': depth,
-            'parent_action_id': parent_action_id,
-            'audio': node.audio,
-            'image': node.image,
-            'has_children': bool(node.ok_transition)
-        }
-        nodes.append(node_info)
-        
-        # Get children via ok_transition
-        if node.ok_transition and node.ok_transition in action_map:
-            action = action_map[node.ok_transition]
-            for child_uuid in action.options:
-                if child_uuid in node_map:
-                    traverse(node_map[child_uuid], depth + 1, action.id)
-    
-    traverse(entrypoint)
-    return nodes
+        return [], [], None
+
+    def options_of(node: Optional[StageNode]) -> List[StageNode]:
+        if not node or not node.ok_transition:
+            return []
+        action = actions.get(node.ok_transition)
+        if not action:
+            return []
+        return [nodes[uuid] for uuid in action.options if uuid in nodes]
+
+    # entrypoint → [« Choisis une histoire »] → contenu
+    intermediate = options_of(entrypoint)
+    top_level = options_of(intermediate[0]) if intermediate else []
+
+    items: List[OrgItem] = []
+    folders: List[OrgFolder] = []
+
+    def make_item(node: StageNode, folder_id) -> OrgItem:
+        return OrgItem(
+            id=node.uuid,
+            title=node.name,
+            folder=folder_id,
+            payload=node,
+            meta={
+                'orig_name': node.name,
+                'image': _asset_name(node.image),
+                'audio': _asset_name(node.audio),
+                'story_audio': _asset_name(node.story_audio),
+            },
+        )
+
+    def is_menu(node: StageNode) -> bool:
+        return node.type == 'menu' or bool(options_of(node))
+
+    for node in top_level:
+        if not is_menu(node):
+            items.append(make_item(node, ROOT))
+            continue
+
+        folder = OrgFolder(id=node.uuid, name=node.name, payload=node)
+        folders.append(folder)
+        for child in options_of(node):
+            if is_menu(child):
+                sub = OrgFolder(id=child.uuid, name=child.name, parent=folder.id, payload=child)
+                folders.append(sub)
+                for leaf in options_of(child):
+                    items.append(make_item(leaf, sub.id))
+            else:
+                items.append(make_item(child, folder.id))
+
+    return items, folders, entrypoint
 
 
-def move_node_in_action(pack: StoryPack, node_uuid: str, action_id: str, direction: int):
-    """
-    Move a node up or down within its parent action.
-    
-    Args:
-        pack: StoryPack to modify
-        node_uuid: UUID of the node to move
-        action_id: ID of the parent action containing this node
-        direction: -1 for up, +1 for down
-    """
-    # Find the action
-    for action in pack.action_nodes:
-        if action.id == action_id:
-            if node_uuid in action.options:
-                current_idx = action.options.index(node_uuid)
-                new_idx = current_idx + direction
-                
-                # Bounds check
-                if 0 <= new_idx < len(action.options):
-                    # Swap positions
-                    action.options[current_idx], action.options[new_idx] = \
-                        action.options[new_idx], action.options[current_idx]
-            break
+def _org_to_tree(state: OrgState, entrypoint: Optional[StageNode], title: str):
+    """Reconstruit l'arbre de génération avec les assets déjà convertis."""
+    from modules.pack_builder import TreeNode
+    from ui.organizer import build_children
+
+    def make_story(item: OrgItem):
+        node = TreeNode(name=item.title, path="", is_folder=False)
+        node.audio_asset = item.meta.get('story_audio')
+        node.image_asset = item.meta.get('image')
+        # Renommé → l'annonce vocale doit être resynthétisée ; sinon on réutilise
+        if item.title == item.meta.get('orig_name'):
+            node.nav_audio_asset = item.meta.get('audio')
+        return node
+
+    def make_folder(folder: OrgFolder, _hint):
+        node = TreeNode(name=folder.name, path="", is_folder=True)
+        source: Optional[StageNode] = folder.payload
+        if source is not None:
+            node.image_asset = _asset_name(source.image)
+            if folder.name == source.name:
+                node.nav_audio_asset = _asset_name(source.audio)
+        return node
+
+    root = TreeNode(name=title, path="", is_folder=True)
+    if entrypoint is not None:
+        root.image_asset = _asset_name(entrypoint.image)
+        root.nav_audio_asset = _asset_name(entrypoint.audio)
+    cover = st.session_state.get('editor_pending_cover')
+    if cover:
+        root.image_asset = cover
+
+    root.children.extend(build_children(state, make_story, make_folder))
+    return root
 
 
-def save_pack_changes(pack: StoryPack, story_json_path: str):
-    """
-    Save pack changes and regenerate ZIP.
-    
-    Args:
-        pack: StoryPack to save
-        story_json_path: Path to story.json
-    """
-    import os
-    from modules.zip_handler import create_pack_zip
-    from modules.session_manager import get_session_manager
-    
-    output_dir = os.path.dirname(story_json_path)
-    
-    # Save story.json
-    pack.save(story_json_path)
-    
-    # Regenerate ZIP
-    session = get_session_manager()
-    zip_path = session.get_output_zip_path()
-    
-    if create_pack_zip(output_dir, zip_path):
-        with open(zip_path, 'rb') as f:
-            st.session_state.output_zip_data = f.read()
+# ── Images ───────────────────────────────────────────────────────────────────
 
-
-def apply_generated_image(pack: StoryPack, node_uuid: str, image, story_json_path: str, assets_dir: str):
-    """
-    Apply a generated image to a node.
-    
-    Args:
-        pack: StoryPack to modify
-        node_uuid: UUID of the node
-        image: PIL Image to apply
-        story_json_path: Path to story.json
-        assets_dir: Directory for assets
-    """
+def _save_image_asset(image, assets_dir: str) -> Optional[str]:
+    """Convertit une image PIL au format Studio (320x240) et retourne son nom d'asset."""
     from modules.utils import generate_uuid
     from modules.image_processor import process_image_to_asset
-    
+
     os.makedirs(assets_dir, exist_ok=True)
-    
-    # Save image temporarily
-    asset_name = f"gen_{generate_uuid()}"
-    temp_path = os.path.join(assets_dir, f"{asset_name}_temp.png")
+    temp_path = os.path.join(assets_dir, f"_edit_{generate_uuid()}.png")
     image.save(temp_path, "PNG")
-    
-    # Process to Studio format (320x240 PNG with padding)
-    final_asset = process_image_to_asset(temp_path, assets_dir)
-    
-    if final_asset:
-        os.remove(temp_path)
-        final_path = f"assets/{final_asset}"
-    else:
-        # Fallback: keep the PNG
-        final_path = f"assets/{asset_name}.png"
-        os.rename(temp_path, os.path.join(assets_dir, f"{asset_name}.png"))
-    
-    # Update node
-    for node in pack.stage_nodes:
-        if node.uuid == node_uuid:
-            node.image = final_path
-            break
-    
-    # Save changes
-    pack.save(story_json_path)
-    regenerate_pack_zip(os.path.dirname(story_json_path))
-    st.success("✅ Image mise à jour!")
+
+    asset = process_image_to_asset(temp_path, assets_dir)
+    if asset:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return asset
+    return os.path.basename(temp_path)  # repli : on garde le PNG tel quel
 
 
-def apply_uploaded_image(pack: StoryPack, node_uuid: str, image, story_json_path: str, assets_dir: str):
-    """
-    Apply an uploaded image to a node.
-    
-    Args:
-        pack: StoryPack to modify
-        node_uuid: UUID of the node
-        image: PIL Image to apply
-        story_json_path: Path to story.json
-        assets_dir: Directory for assets
-    """
-    from modules.utils import generate_uuid
-    from modules.image_processor import process_image_to_asset
-    
-    os.makedirs(assets_dir, exist_ok=True)
-    
-    # Save uploaded image temporarily
-    asset_name = f"upload_{generate_uuid()}"
-    temp_path = os.path.join(assets_dir, f"{asset_name}_temp.png")
-    image.save(temp_path, "PNG")
-    
-    # Process for Studio format
-    final_asset = process_image_to_asset(temp_path, assets_dir)
-    
-    if final_asset:
-        os.remove(temp_path)
-        final_path = f"assets/{final_asset}"
-    else:
-        # Fallback to PNG
-        final_path = f"assets/{asset_name}.png"
-        os.rename(temp_path, os.path.join(assets_dir, f"{asset_name}.png"))
-    
-    # Update node
-    for node in pack.stage_nodes:
-        if node.uuid == node_uuid:
-            node.image = final_path
-            break
-    
-    # Save changes
-    pack.save(story_json_path)
-    regenerate_pack_zip(os.path.dirname(story_json_path))
-    st.success("✅ Image importée!")
+def _render_image_editor(target_label: str, assets_dir: str, output_dir: str,
+                         current_asset: Optional[str], on_apply) -> None:
+    """Éditeur d'image (génération de texte ou upload) pour une cible donnée."""
+    st.markdown(f"##### 🖼️ Image — **{target_label}**")
+
+    if current_asset:
+        current_path = os.path.join(assets_dir, current_asset)
+        if os.path.exists(current_path):
+            st.image(current_path, caption="Image actuelle", width=160)
+
+    tab_generate, tab_upload = st.tabs(["✏️ Générer un texte", "📤 Importer"])
+
+    with tab_generate:
+        text = st.text_input("Texte à afficher", value=target_label, key="img_gen_text")
+        col1, col2 = st.columns(2)
+        with col1:
+            bg_color = st.color_picker("Fond", "#000000", key="img_bg")
+        with col2:
+            text_color = st.color_picker("Texte", "#FFFFFF", key="img_txt")
+        font_size = st.slider("Taille", 16, 64, 32, key="img_font")
+
+        if text:
+            from ui.image_editor import generate_text_image
+            preview = generate_text_image(text, 320, 240, bg_color, text_color, font_size)
+            st.image(preview, caption="Aperçu", width=320)
+            if st.button("✅ Utiliser cette image", type="primary", key="img_apply_gen"):
+                on_apply(_save_image_asset(preview, assets_dir))
+                st.session_state.editing_image_uuid = None
+                st.rerun()
+
+    with tab_upload:
+        uploaded = st.file_uploader("Image", type=['png', 'jpg', 'jpeg', 'bmp'], key="img_upload")
+        if uploaded:
+            from PIL import Image
+            img = Image.open(uploaded)
+            st.image(img, caption="Aperçu", width=320)
+            if st.button("✅ Utiliser cette image", type="primary", key="img_apply_up"):
+                on_apply(_save_image_asset(img, assets_dir))
+                st.session_state.editing_image_uuid = None
+                st.rerun()
+
+    if st.button("❌ Fermer", key="img_close"):
+        st.session_state.editing_image_uuid = None
+        st.rerun()
+
+
+# ── Écran principal ──────────────────────────────────────────────────────────
 
 def render_pack_editor(pack: StoryPack, story_json_path: str):
     """
-    Render the pack editor interface.
-    
+    Affiche l'éditeur du pack généré.
+
     Args:
-        pack: Loaded StoryPack
-        story_json_path: Path to story.json for saving changes
+        pack: le StoryPack chargé
+        story_json_path: chemin du story.json (dans le dossier de sortie de la session)
     """
-    st.markdown("### ✏️ Modifier le pack")
-    
-    # Get editable structure
-    nodes = get_editable_structure(pack)
-    
-    if not nodes:
-        st.warning("Aucun élément à modifier")
-        return
-    
-    # Initialize edit state
-    if 'edit_changes' not in st.session_state:
-        st.session_state.edit_changes = {}
-    
-    # Track if any changes were made
-    changes_made = False
-    
-    # Display editable nodes
-    for i, node in enumerate(nodes):
-        if node['type'] == 'entrypoint':
-            # Pack cover — show as header with image edit button
-            col_icon, col_name, col_img = st.columns([0.3, 3, 0.4])
-            with col_icon:
-                st.markdown("📦")
-            with col_name:
-                st.markdown(f"**{node['name']}** *(couverture du pack)*")
-            with col_img:
-                if st.button("🖼️", key=f"img_{node['uuid']}", help="Modifier l'image de couverture du pack"):
-                    st.session_state.editing_image_uuid = node['uuid']
-                    st.rerun()
-            continue
-
-        
-        indent = "│  " * (node['depth'] - 1) + "├─ " if node['depth'] > 0 else ""
-        icon = "📁" if node['has_children'] else "📖"
-        
-        # Layout: icon | name | image btn | move btns | delete
-        col1, col2, col_img, col3, col4 = st.columns([0.3, 2.5, 0.4, 0.5, 0.4])
-        
-        with col1:
-            st.markdown(f"{indent}{icon}")
-        
-        with col_img:
-            # Image edit button
-            if st.button("🖼️", key=f"img_{node['uuid']}", help="Modifier l'image"):
-                st.session_state.editing_image_uuid = node['uuid']
-                st.rerun()
-        
-        with col2:
-            # Editable name
-            new_name = st.text_input(
-                "Nom",
-                value=node['name'],
-                key=f"edit_name_{node['uuid']}",
-                label_visibility="collapsed"
-            )
-            if new_name != node['name']:
-                st.session_state.edit_changes[node['uuid']] = {
-                    'name': new_name,
-                    'original': node['name']
-                }
-                changes_made = True
-        
-        with col3:
-            # Move up/down buttons
-            col_up, col_down = st.columns(2)
-            
-            with col_up:
-                # Move up - find siblings at same level
-                can_move_up = node['parent_action_id'] is not None
-                if can_move_up:
-                    # Check if this is not the first item in its parent
-                    siblings_before = sum(1 for j, n in enumerate(nodes[:i]) 
-                                         if n['parent_action_id'] == node['parent_action_id'])
-                    can_move_up = siblings_before > 0
-                
-                if st.button("⬆️", key=f"up_{node['uuid']}", disabled=not can_move_up):
-                    move_node_in_action(pack, node['uuid'], node['parent_action_id'], -1)
-                    save_pack_changes(pack, story_json_path)
-                    st.rerun()
-            
-            with col_down:
-                # Move down
-                can_move_down = node['parent_action_id'] is not None
-                if can_move_down:
-                    # Check if this is not the last item in its parent
-                    siblings_after = sum(1 for n in nodes[i+1:]
-                                        if n['parent_action_id'] == node['parent_action_id'])
-                    can_move_down = siblings_after > 0
-                
-                if st.button("⬇️", key=f"down_{node['uuid']}", disabled=not can_move_down):
-                    move_node_in_action(pack, node['uuid'], node['parent_action_id'], 1)
-                    save_pack_changes(pack, story_json_path)
-                    st.rerun()
-        
-        with col4:
-            # Delete button
-            if st.button("🗑️", key=f"del_{node['uuid']}"):
-                st.session_state.setdefault('delete_items', []).append(node['uuid'])
-                st.rerun()
-    
-    # Image editor section
-    if st.session_state.get('editing_image_uuid'):
-        st.markdown("---")
-        editing_uuid = st.session_state.editing_image_uuid
-        
-        # Find the node being edited
-        editing_node = None
-        for node in nodes:
-            if node['uuid'] == editing_uuid:
-                editing_node = node
-                break
-        
-        if editing_node:
-            st.markdown(f"### 🖼️ Modifier l'image: **{editing_node['name']}**")
-            output_dir = os.path.dirname(story_json_path)
-            assets_dir = os.path.join(output_dir, "assets")
-            
-            # Show current image if exists
-            if editing_node.get('image'):
-                current_img_path = os.path.join(output_dir, editing_node['image'])
-                if os.path.exists(current_img_path):
-                    st.image(current_img_path, caption="Image actuelle", width=160)
-            
-            tab_generate, tab_upload = st.tabs(["✏️ Générer texte", "📤 Uploader"])
-            
-            with tab_generate:
-                text = st.text_input("Texte à afficher", value=editing_node['name'], key="img_gen_text")
-                
-                col1, col2 = st.columns(2)
-                with col1:
-                    bg_color = st.color_picker("Fond", "#000000", key="img_bg")
-                with col2:
-                    text_color = st.color_picker("Texte", "#FFFFFF", key="img_txt")
-                
-                font_size = st.slider("Taille", 16, 64, 32, key="img_font")
-                
-                if text:
-                    from ui.image_editor import generate_text_image
-                    preview = generate_text_image(text, 320, 240, bg_color, text_color, font_size)
-                    st.image(preview, caption="Aperçu", width=320)
-                    
-                    if st.button("✅ Appliquer l'image", type="primary"):
-                        apply_generated_image(pack, editing_uuid, preview, story_json_path, assets_dir)
-                        st.session_state.editing_image_uuid = None
-                        st.rerun()
-            
-            with tab_upload:
-                uploaded = st.file_uploader("Image", type=['png', 'jpg', 'jpeg', 'bmp'], key="img_upload")
-                
-                if uploaded:
-                    from PIL import Image
-                    img = Image.open(uploaded)
-                    st.image(img, caption="Aperçu", width=320)
-                    
-                    if st.button("✅ Utiliser cette image", type="primary"):
-                        apply_uploaded_image(pack, editing_uuid, img, story_json_path, assets_dir)
-                        st.session_state.editing_image_uuid = None
-                        st.rerun()
-            
-            if st.button("❌ Annuler"):
-                st.session_state.editing_image_uuid = None
-                st.rerun()
-    
-    # Show pending changes
-    if st.session_state.edit_changes or st.session_state.get('delete_items'):
-        st.markdown("---")
-        st.warning("⚠️ Vous avez des modifications en attente")
-        
-        if st.session_state.edit_changes:
-            st.markdown("**Renommages:**")
-            for uuid, change in st.session_state.edit_changes.items():
-                st.markdown(f"- {change['original']} → **{change['name']}**")
-        
-        if st.session_state.get('delete_items'):
-            st.markdown(f"**Suppressions:** {len(st.session_state.delete_items)} élément(s)")
-        
-        col_apply, col_cancel = st.columns(2)
-        
-        with col_apply:
-            if st.button("✅ Appliquer les modifications", type="primary", use_container_width=True):
-                apply_changes(pack, story_json_path)
-                st.success("✅ Modifications appliquées!")
-                st.session_state.edit_changes = {}
-                st.session_state.delete_items = []
-                st.rerun()
-        
-        with col_cancel:
-            if st.button("❌ Annuler", use_container_width=True):
-                st.session_state.edit_changes = {}
-                st.session_state.delete_items = []
-                st.rerun()
-
-
-def apply_changes(pack: StoryPack, story_json_path: str):
-    """
-    Apply pending changes to the pack and save.
-    Regenerates TTS audio for renamed items.
-    
-    Args:
-        pack: StoryPack to modify
-        story_json_path: Path to save changes
-    """
-    from modules.tts_engine import synthesize_navigation_audio
-    from modules.audio_processor import process_audio_to_asset
-    from modules.session_manager import get_session_manager
-    
-    session = get_session_manager()
     output_dir = os.path.dirname(story_json_path)
     assets_dir = os.path.join(output_dir, "assets")
-    
-    # Ensure assets dir exists
-    os.makedirs(assets_dir, exist_ok=True)
-    
-    # Apply name changes and regenerate TTS
-    for uuid, change in st.session_state.get('edit_changes', {}).items():
-        for node in pack.stage_nodes:
-            if node.uuid == uuid:
-                old_name = node.name
-                new_name = change['name']
-                node.name = new_name
-                
-                # Regenerate TTS audio for this node
-                st.info(f"🔊 Génération audio pour: {new_name}")
-                
-                temp_audio = os.path.join(session.session.input_dir, f"_tts_edit_{uuid}.mp3")
-                
-                if synthesize_navigation_audio(new_name, temp_audio):
-                    # Process and save to assets
-                    new_asset = process_audio_to_asset(
-                        temp_audio,
-                        assets_dir,
-                        normalize=True
-                    )
-                    
-                    if new_asset:
-                        # Update node's audio reference
-                        node.audio = f"assets/{new_asset}"
-                        st.success(f"✅ Audio régénéré: {new_name}")
-                    
-                    # Clean up temp file
-                    if os.path.exists(temp_audio):
-                        os.remove(temp_audio)
-                else:
-                    st.warning(f"⚠️ Impossible de générer l'audio pour: {new_name}")
-                
-                break
-    
-    # Apply deletions
-    for uuid in st.session_state.get('delete_items', []):
-        # Remove from stage_nodes
-        pack.stage_nodes = [n for n in pack.stage_nodes if n.uuid != uuid]
-        
-        # Remove from action options
-        for action in pack.action_nodes:
-            if uuid in action.options:
-                action.options.remove(uuid)
-    
-    # Save to file
+
+    items, folders, entrypoint = _pack_to_org(pack)
+    if not items and not folders:
+        st.warning("Aucun élément à modifier dans ce pack.")
+        return
+
+    # La signature change quand le pack est régénéré : l'organiseur repart alors
+    # du nouveau story.json, sans être réinitialisé à chaque rerun.
     try:
-        story_file_path = os.path.join(output_dir, "story.json")
-        pack.save(story_file_path)
-        
-        # Regenerate ZIP with updated story.json and new audio files
-        regenerate_pack_zip(output_dir)
-        
-    except Exception as e:
-        st.error(f"❌ Erreur lors de la sauvegarde: {e}")
+        stamp = os.path.getmtime(story_json_path)
+    except OSError:
+        stamp = 0
+    org_init(NS, items, folders, signature=f"{stamp}:{len(pack.stage_nodes)}")
+
+    st.markdown("### ✏️ Modifier le pack")
+    flash = st.session_state.pop('editor_flash', None)
+    if flash:
+        st.success(flash)
+    st.caption(
+        "Renommez, réordonnez, déplacez ou écartez les histoires, puis cliquez sur "
+        "**Appliquer** : le pack est reconstruit et le ZIP mis à jour."
+    )
+
+    # ── Couverture ───────────────────────────────────────────────────────────
+    col_cover, col_btn = st.columns([5, 1])
+    with col_cover:
+        pending = st.session_state.get('editor_pending_cover')
+        st.markdown(f"📦 **{pack.title}** *(couverture du pack)*"
+                    + (" — image modifiée" if pending else ""))
+    with col_btn:
+        if st.button("🖼️", key="edit_cover_img", help="Modifier l'image de couverture"):
+            st.session_state.editing_image_uuid = "__cover__"
+            st.rerun()
+
+    state = render_organizer(NS, height=460)
+
+    # ── Image d'un élément sélectionné ───────────────────────────────────────
+    selected_items = [i for i in state.items if i.id in state.selected]
+    if len(selected_items) == 1:
+        if st.button(f"🖼️ Modifier l'image de « {selected_items[0].title} »", key="edit_item_img"):
+            st.session_state.editing_image_uuid = selected_items[0].id
+            st.rerun()
+    elif state.selected:
+        st.caption("🖼️ Cochez une seule ligne pour en modifier l'image.")
+
+    editing = st.session_state.get('editing_image_uuid')
+    if editing:
+        st.markdown("---")
+        if editing == "__cover__":
+            def apply_cover(asset):
+                st.session_state.editor_pending_cover = asset
+            _render_image_editor(pack.title, assets_dir, output_dir,
+                                 st.session_state.get('editor_pending_cover')
+                                 or _asset_name(entrypoint.image if entrypoint else None),
+                                 apply_cover)
+        else:
+            target = next((i for i in state.items if i.id == editing), None)
+            if target is None:
+                st.session_state.editing_image_uuid = None
+                st.rerun()
+            else:
+                def apply_item(asset, item=target):
+                    item.meta['image'] = asset
+                _render_image_editor(target.title, assets_dir, output_dir,
+                                     target.meta.get('image'), apply_item)
+
+    # ── Application ──────────────────────────────────────────────────────────
+    st.markdown("---")
+    n_kept = len(state.kept)
+    n_drop = len(state.items) - n_kept
+    if n_drop:
+        st.caption(f"⚠️ {n_drop} histoire(s) écartée(s) : elles seront retirées du pack.")
+
+    if st.button(f"✅ Appliquer et régénérer le pack ({n_kept} histoires)",
+                 type="primary", use_container_width=True, key="editor_apply",
+                 disabled=(n_kept == 0)):
+        apply_changes(state, pack, entrypoint, story_json_path)
+
+
+def apply_changes(state: OrgState, pack: StoryPack, entrypoint: Optional[StageNode],
+                  story_json_path: str):
+    """
+    Reconstruit le pack depuis l'organiseur.
+
+    Réutilise `PackBuilder` : les assets déjà convertis sont réinjectés dans
+    l'arbre, donc seules les annonces vocales manquantes (éléments renommés ou
+    chapitres créés ici) sont resynthétisées.
+    """
+    from modules.pack_builder import PackBuilder, BuildOptions
+
+    output_dir = os.path.dirname(story_json_path)
+    root = _org_to_tree(state, entrypoint, pack.title)
+
+    options = BuildOptions(
+        title=pack.title,
+        description=pack.description,
+        normalize_audio=st.session_state.get('normalize_audio', True),
+        add_delay=st.session_state.get('add_delay', False),
+        night_mode=st.session_state.get('night_mode', False),
+        tts_model=st.session_state.get('tts_model', 'fr_FR-siwis-medium'),
+    )
+
+    progress = st.progress(0, text="Reconstruction du pack…")
+    options.progress_callback = lambda value, message: progress.progress(value, text=message)
+
+    builder = PackBuilder(options)
+    if not builder.build_from_tree(root):
+        st.error("❌ Erreur lors de la reconstruction du pack")
+        return
+
+    removed = _prune_unused_assets(output_dir)
+    regenerate_pack_zip(output_dir)
+
+    progress.progress(1.0, text="Terminé !")
+    st.session_state.editor_pending_cover = None
+    st.session_state.editing_image_uuid = None
+    # Le message est affiché après le rerun, qui recharge le story.json régénéré
+    st.session_state.editor_flash = (
+        f"✅ Pack mis à jour ({len(state.kept)} histoires"
+        + (f", {removed} fichier(s) inutilisé(s) supprimé(s)" if removed else "") + ")"
+    )
+    st.rerun()
+
+
+def _prune_unused_assets(output_dir: str) -> int:
+    """
+    Supprime les assets qui ne sont plus référencés par le story.json.
+
+    Sans cela, les histoires retirées continueraient d'alourdir le ZIP — critique
+    sur un pack de podcasts de plusieurs centaines de méga-octets.
+    """
+    import json
+
+    assets_dir = os.path.join(output_dir, "assets")
+    story_path = os.path.join(output_dir, "story.json")
+    if not os.path.isdir(assets_dir) or not os.path.exists(story_path):
+        return 0
+
+    try:
+        with open(story_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return 0
+
+    used = set()
+    for node in data.get('stageNodes', []):
+        for key in ('image', 'audio', 'storyAudio'):
+            value = node.get(key)
+            if value:
+                used.add(os.path.basename(value))
+
+    removed = 0
+    for name in os.listdir(assets_dir):
+        if name in used:
+            continue
+        try:
+            os.remove(os.path.join(assets_dir, name))
+            removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def regenerate_pack_zip(output_dir: str):
-    """
-    Regenerate the pack ZIP after modifications.
-    
-    Args:
-        output_dir: Directory containing the pack files
-    """
+    """Régénère le ZIP du pack après modification."""
     from modules.zip_handler import create_pack_zip
     from modules.session_manager import get_session_manager
-    
+
     session = get_session_manager()
     zip_path = session.get_output_zip_path()
-    
+
     if create_pack_zip(output_dir, zip_path):
-        # Update session state with new ZIP data
         with open(zip_path, 'rb') as f:
             st.session_state.output_zip_data = f.read()
+        st.session_state.output_pack_filename = os.path.basename(zip_path)

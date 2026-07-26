@@ -1,4 +1,4 @@
-"""
+﻿"""
 Studio Pack Generator Online
 
 Application web pour générer des packs audio compatibles "Studio Pack"
@@ -58,6 +58,11 @@ from modules.audio_processor import is_ffmpeg_available
 from modules.utils import is_audio_file, is_image_file, ensure_dir, clean_name
 from modules.tts_engine import get_tts_engine, PIPER_FRENCH_MODELS
 from modules.pack_builder import PackBuilder, BuildOptions, parse_folder_to_tree, TreeNode
+from ui.organizer import (
+    OrgItem, OrgFolder, OrgState, ROOT, build_children,
+    init_state as org_init, get_state as org_get, reset_state as org_reset,
+    render_organizer,
+)
 from modules.zip_handler import extract_zip, is_studio_pack, extract_pack_to_folder, get_zip_info
 from modules.rss_handler import parse_rss_feed, RssFeed, RssEpisode, download_episode_audio
 from modules.story_generator import load_story_pack
@@ -330,10 +335,7 @@ def init_session_state():
         # RSS settings
         st.session_state.rss_episodes_per_part = 10
         st.session_state.rss_feed = None
-        st.session_state.rss_selected_episodes = None   # Episodes selected in step 1
-        st.session_state.rss_chapters = None            # List of {"name": str, "episodes": [...]}
-        st.session_state.rss_chapter_mode = False       # True = show chapter editor
-        
+
         # Tree structure for manual building
         st.session_state.tree_nodes = []
         
@@ -591,11 +593,9 @@ def render_file_upload():
     
     if audio_files:
         st.success(f"✅ {len(audio_files)} fichier(s) audio chargé(s)")
-        
-        with st.expander("Voir les fichiers", expanded=False):
-            for f in audio_files:
-                st.text(f"  • {f.name}")
-    
+    else:
+        org_reset("files")
+
     # Optional images
     st.markdown("---")
     st.markdown("#### 🖼️ Images (optionnel)")
@@ -644,12 +644,29 @@ def render_file_upload():
     # Pack settings
     st.markdown("---")
     render_pack_settings(key_prefix="files")
-    
+
+    if not audio_files:
+        return
+
+    # ─── ORGANISEUR ──────────────────────────────────────────────────────────
+    st.markdown("---")
+    st.markdown("#### 🗂 Organisation du pack")
+    org_init(
+        "files",
+        [
+            OrgItem(id=f.name, title=clean_name(os.path.splitext(f.name)[0]), payload=f.name)
+            for f in audio_files
+        ],
+        signature=";".join(f"{f.name}:{f.size}" for f in audio_files),
+    )
+    state = render_organizer("files", height=420)
+
     # Generate button
-    if audio_files:
-        st.markdown("---")
-        if st.button("🚀 Générer le Pack", type="primary", use_container_width=True, key='gen_files'):
-            generate_pack_from_files(audio_files, image_files)
+    st.markdown("---")
+    n_kept = len(state.kept)
+    if st.button(f"🚀 Générer le pack ({n_kept} histoires)", type="primary",
+                 use_container_width=True, key='gen_files', disabled=(n_kept == 0)):
+        generate_pack_from_files(audio_files, image_files, state)
 
 
 def render_zip_upload():
@@ -675,33 +692,124 @@ def render_zip_upload():
         key='zip_file'
     )
     
-    if uploaded_zip:
-        st.success(f"✅ ZIP chargé: {uploaded_zip.name}")
-        
-        # Show ZIP info
-        session = get_session_manager()
-        temp_zip = os.path.join(session.session.temp_dir, uploaded_zip.name)
-        
-        with open(temp_zip, 'wb') as f:
-            f.write(uploaded_zip.getbuffer())
-        
-        info = get_zip_info(temp_zip)
-        if info:
-            col1, col2 = st.columns(2)
-            with col1:
-                st.metric("Fichiers", info['file_count'])
-            with col2:
-                size_mb = info['total_size'] / (1024 * 1024)
-                st.metric("Taille", f"{size_mb:.1f} MB")
-        
-        # Pack settings
-        st.markdown("---")
-        render_pack_settings(key_prefix="zip")
-        
-        # Generate button
-        st.markdown("---")
-        if st.button("🚀 Générer le Pack depuis ZIP", type="primary", use_container_width=True, key='gen_zip'):
-            generate_pack_from_zip(temp_zip)
+    if not uploaded_zip:
+        org_reset("zip")
+        return
+
+    st.success(f"✅ ZIP chargé: {uploaded_zip.name}")
+
+    # Show ZIP info
+    session = get_session_manager()
+    temp_zip = os.path.join(session.session.temp_dir, uploaded_zip.name)
+
+    with open(temp_zip, 'wb') as f:
+        f.write(uploaded_zip.getbuffer())
+
+    info = get_zip_info(temp_zip)
+    if info:
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric("Fichiers", info['file_count'])
+        with col2:
+            size_mb = info['total_size'] / (1024 * 1024)
+            st.metric("Taille", f"{size_mb:.1f} MB")
+
+    # ── Extraction + organiseur pré-rempli avec l'arborescence du ZIP ────────
+    signature = f"{uploaded_zip.name}:{uploaded_zip.size}"
+    tree = _extract_zip_tree(temp_zip, signature)
+    if tree is None:
+        st.error("❌ Erreur lors de l'extraction du ZIP")
+        return
+
+    if st.session_state.pack_title == "Mon Pack":
+        st.session_state.pack_title = tree.display_name
+
+    items, folders, flattened = _tree_to_org(tree)
+    org_init("zip", items, folders, signature=signature)
+
+    # Pack settings
+    st.markdown("---")
+    render_pack_settings(key_prefix="zip")
+
+    st.markdown("---")
+    st.markdown("#### 🗂 Organisation du pack")
+    if flattened:
+        st.caption(
+            f"⚠️ {flattened} dossier(s) au-delà du 2e niveau ont été remontés : "
+            "un pack se limite ici à chapitres et sous-chapitres."
+        )
+    state = render_organizer("zip", height=420)
+
+    # Generate button
+    st.markdown("---")
+    n_kept = len(state.kept)
+    if st.button(f"🚀 Générer le pack ({n_kept} histoires)", type="primary",
+                 use_container_width=True, key='gen_zip', disabled=(n_kept == 0)):
+        generate_pack_from_zip(tree, state)
+
+
+@st.cache_data(show_spinner="Extraction du ZIP…")
+def _extract_zip_tree_cached(zip_path: str, extract_dir: str, signature: str):
+    """Extrait le ZIP et en parse l'arborescence (mise en cache par signature)."""
+    if not extract_zip(zip_path, extract_dir):
+        return None
+    contents = os.listdir(extract_dir)
+    if len(contents) == 1 and os.path.isdir(os.path.join(extract_dir, contents[0])):
+        root_dir = os.path.join(extract_dir, contents[0])
+    else:
+        root_dir = extract_dir
+    return parse_folder_to_tree(root_dir)
+
+
+def _extract_zip_tree(temp_zip: str, signature: str):
+    session = get_session_manager()
+    extract_dir = os.path.join(session.session.input_dir, "extracted")
+    return _extract_zip_tree_cached(temp_zip, extract_dir, signature)
+
+
+def _tree_to_org(tree: TreeNode):
+    """
+    Convertit un arbre de dossiers en éléments d'organiseur (2 niveaux max).
+
+    Le `TreeNode` d'origine est conservé en `payload` : les fichiers associés
+    (`0-item.mp3`, `.item.png`…) survivent donc à la réorganisation.
+    """
+    items, folders = [], []
+    flattened = 0
+
+    def add_stories(node: TreeNode, folder_id):
+        for child in node.children:
+            if not child.is_folder:
+                items.append(OrgItem(
+                    id=child.path,
+                    title=clean_name(os.path.splitext(child.name)[0]),
+                    folder=folder_id,
+                    payload=child,
+                ))
+
+    add_stories(tree, ROOT)
+
+    for top in [c for c in tree.children if c.is_folder]:
+        top_folder = OrgFolder(id=top.path, name=clean_name(top.name))
+        folders.append(top_folder)
+        add_stories(top, top_folder.id)
+
+        for sub in [c for c in top.children if c.is_folder]:
+            sub_folder = OrgFolder(id=sub.path, name=clean_name(sub.name), parent=top_folder.id)
+            folders.append(sub_folder)
+            add_stories(sub, sub_folder.id)
+
+            # Au-delà du 2e niveau : les histoires remontent dans le sous-chapitre
+            deeper = [c for c in sub.children if c.is_folder]
+            while deeper:
+                flattened += len(deeper)
+                nxt = []
+                for node in deeper:
+                    add_stories(node, sub_folder.id)
+                    nxt.extend(c for c in node.children if c.is_folder)
+                deeper = nxt
+
+    return items, folders, flattened
 
 
 def render_rss_input():
@@ -712,17 +820,6 @@ def render_rss_input():
     # Initialize session state for search (guard — init_session_state handles the rest)
     if 'rss_search_results' not in st.session_state:
         st.session_state.rss_search_results = None
-    if 'rss_chapter_mode' not in st.session_state:
-        st.session_state.rss_chapter_mode = False
-    if 'rss_chapters' not in st.session_state:
-        st.session_state.rss_chapters = None
-    if 'rss_selected_episodes' not in st.session_state:
-        st.session_state.rss_selected_episodes = None
-
-    # ─── CHAPTER EDITOR (Step 2) ─────────────────────────────────────────────
-    if st.session_state.rss_chapter_mode and st.session_state.rss_chapters is not None:
-        _render_chapter_editor()
-        return
 
     # ─── SEARCH BAR ──────────────────────────────────────────────────────────
     with st.form("search_form"):
@@ -799,315 +896,78 @@ def render_rss_input():
         with col_reset:
             if st.button("↩ Changer", use_container_width=True):
                 st.session_state.rss_feed = None
-                st.session_state.rss_chapter_mode = False
-                st.session_state.rss_chapters = None
+                org_reset("rss")
                 st.rerun()
 
         if feed.description:
             st.caption(feed.description[:200] + "..." if len(feed.description) > 200 else feed.description)
 
-        total = len(feed.episodes)
-        st.markdown(f"#### 📋 Sélection des épisodes ({total} disponibles)")
+        # ─── ORGANISEUR (sélection + chapitres en un seul écran) ──────────────
+        org_init("rss", _rss_org_items(feed), signature=_rss_signature(feed))
 
-        # Options de tri et préfixe
-        col_sort, col_prefix = st.columns(2)
-        with col_sort:
-            sort_chrono = st.toggle("Trier par ordre chronologique", value=st.session_state.get("rss_sort_chrono", True), key="rss_sort_chrono_toggle")
-            if sort_chrono != st.session_state.get("rss_sort_chrono", True):
-                st.session_state.rss_sort_chrono = sort_chrono
-                st.rerun()
-                
-        with col_prefix:
-            st.session_state.rss_prefix_ep_num = st.toggle("Annoncer 'Épisode X'", help="Ajoute 'Épisode X - ' devant le titre pour la voix et l'image", value=st.session_state.get("rss_prefix_ep_num", True), key="rss_prefix_toggle")
+        st.session_state.rss_prefix_ep_num = st.toggle(
+            "Annoncer « Épisode X »",
+            help="Ajoute « Épisode X - » devant le titre, pour la voix et l'image",
+            value=st.session_state.get("rss_prefix_ep_num", True),
+            key="rss_prefix_toggle",
+        )
 
-        # Select / Deselect All
-        col_sa, col_da = st.columns(2)
-        with col_sa:
-            if st.button("✅ Tout sélectionner", use_container_width=True, key='rss_select_all'):
-                for i in range(total):
-                    st.session_state[f'ep_{i}'] = True
-                st.rerun()
-        with col_da:
-            if st.button("⬜ Tout désélectionner", use_container_width=True, key='rss_deselect_all'):
-                for i in range(total):
-                    st.session_state[f'ep_{i}'] = False
-                st.rerun()
-
-        # Show all episodes (no limit)
-        selected_episodes = []
-        display_episodes = list(enumerate(feed.episodes))
-        if st.session_state.get("rss_sort_chrono", True):
-            display_episodes.reverse()
-            
-        with st.container():
-            for i, ep in display_episodes:
-                duration_str = f" ({ep.duration // 60:.0f} min)" if ep.duration else ""
-                selected = st.checkbox(
-                    f"{ep.title}{duration_str}",
-                    value=st.session_state.get(f'ep_{i}', True),
-                    key=f'ep_{i}'
-                )
-                if selected:
-                    selected_episodes.append(ep)
-
-        n_sel = len(selected_episodes)
-        st.caption(f"**{n_sel}** épisode(s) sélectionné(s) sur {total}")
+        state = render_organizer(
+            "rss",
+            autosplit=[("📅 Par saison", "season", "Saison"),
+                       ("🗓 Par année", "year", "")],
+            item_noun="épisode",
+        )
 
         # Pack settings
         st.markdown("---")
         if st.session_state.get('pack_title', 'Mon Pack') == 'Mon Pack':
             st.session_state.pack_title = feed.title
         render_pack_settings(key_prefix="rss")
-        # Action buttons
+
         st.markdown("---")
-        col_chap, col_gen = st.columns(2)
-
-        with col_chap:
-            if st.button(
-                "📚 Organiser en chapitres →",
-                type="secondary",
-                use_container_width=True,
-                key='goto_chapters',
-                disabled=(n_sel == 0)
-            ):
-                # Default: one chapter per N episodes (10 by default)
-                eps_per_chap = 10
-                chapters = []
-                for chunk_start in range(0, len(selected_episodes), eps_per_chap):
-                    chunk = selected_episodes[chunk_start:chunk_start + eps_per_chap]
-                    chap_num = len(chapters) + 1
-                    chapters.append({
-                        "name": f"Chapitre {chap_num}",
-                        "episodes": list(chunk)
-                    })
-                st.session_state.rss_selected_episodes = selected_episodes
-                st.session_state.rss_chapters = chapters
-                st.session_state.rss_chapter_mode = True
-                st.rerun()
-
-        with col_gen:
-            if st.button(
-                "🚀 Générer le Pack RSS (sans chapitres)",
-                type="primary",
-                use_container_width=True,
-                key='gen_rss',
-                disabled=(n_sel == 0)
-            ):
-                generate_pack_from_rss(feed, selected_episodes)
+        n_kept = len(state.kept)
+        n_chap = len(state.folders)
+        label = (f"🚀 Générer le pack ({n_kept} épisodes, {n_chap} chapitres)"
+                 if n_chap else f"🚀 Générer le pack ({n_kept} épisodes, sans chapitre)")
+        if st.button(label, type="primary", use_container_width=True,
+                     key='gen_rss', disabled=(n_kept == 0)):
+            generate_pack_from_rss(feed, state)
 
 
-def _render_chapter_editor():
-    """Affiche l'éditeur de chapitres (étape 2 du flux RSS)."""
-    feed = st.session_state.rss_feed
-    chapters: list = st.session_state.rss_chapters  # List of {"name": str, "episodes": [...]}
-    
-    # Collect all assigned episodes to detect unassigned ones
-    all_selected = st.session_state.rss_selected_episodes or []
-    assigned_guids = {ep.guid or ep.title for ch in chapters for ep in ch["episodes"]}
-    unassigned = [ep for ep in all_selected if (ep.guid or ep.title) not in assigned_guids]
+def _rss_signature(feed: RssFeed) -> str:
+    """Identifie un flux : ré-initialise l'organiseur seulement si le flux change."""
+    return f"{feed.link or feed.title}:{len(feed.episodes)}"
 
-    st.markdown(f"### 📚 Organiser en chapitres — *{feed.title}*")
 
-    # Pack settings (always visible)
-    st.markdown("---")
-    render_pack_settings(key_prefix="rss_chapters")
-    st.markdown("---")
+def _rss_org_items(feed: RssFeed) -> list:
+    """Convertit les épisodes d'un flux en éléments d'organiseur (ordre chronologique)."""
+    import re
 
-    # Auto-organize toolbar
-    with st.container(border=True):
-        st.caption("**Auto-organisation**")
-        col_slider, col_auto = st.columns([3, 1])
-        with col_slider:
-            eps_per_chap = st.slider(
-                "Épisodes par chapitre",
-                min_value=1, max_value=50,
-                value=st.session_state.get('rss_episodes_per_part', 10),
-                key='rss_auto_chap_size',
-                label_visibility="collapsed"
-            )
-        with col_auto:
-            if st.button("🔀 Auto-organiser", use_container_width=True, key='auto_organize'):
-                new_chapters = []
-                for i, chunk_start in enumerate(range(0, len(all_selected), eps_per_chap)):
-                    chunk = all_selected[chunk_start:chunk_start + eps_per_chap]
-                    new_chapters.append({
-                        "name": f"Chapitre {i + 1}",
-                        "episodes": list(chunk)
-                    })
-                st.session_state.rss_chapters = new_chapters
-                st.rerun()
+    items = []
+    seen = set()
+    for ep in reversed(feed.episodes):  # le flux est généralement du plus récent au plus ancien
+        raw_id = ep.guid or ep.url or ep.title
+        item_id = raw_id
+        n = 1
+        while item_id in seen:  # garantit l'unicité, indispensable aux clés de widget
+            n += 1
+            item_id = f"{raw_id}#{n}"
+        seen.add(item_id)
 
-    st.markdown("---")
+        year = None
+        match = re.search(r"\b(?:19|20)\d{2}\b", ep.published or "")
+        if match:
+            year = match.group(0)
 
-    # ── Chapter list ──────────────────────────────────────────────────────────
-    action_needed = None  # Tuple describing a pending action to apply after loop
-
-    for ch_idx, chapter in enumerate(chapters):
-        with st.container(border=True):
-            # Chapter header
-            col_name, col_del = st.columns([5, 1])
-            with col_name:
-                new_name = st.text_input(
-                    f"Nom du chapitre {ch_idx + 1}",
-                    value=chapter["name"],
-                    key=f"chap_name_{ch_idx}",
-                    label_visibility="collapsed",
-                    placeholder=f"Chapitre {ch_idx + 1}"
-                )
-                if new_name != chapter["name"]:
-                    chapter["name"] = new_name
-                    st.session_state.rss_chapters = chapters
-            with col_del:
-                if st.button("🗑", key=f"del_chap_{ch_idx}", help="Supprimer ce chapitre (les épisodes deviennent non-assignés)"):
-                    action_needed = ("del_chap", ch_idx)
-
-            # Episode list in this chapter
-            eps = chapter["episodes"]
-            if not eps:
-                st.caption("*(Aucun épisode)*")
-            else:
-                # Build list of other chapter names for the move selector
-                other_chapters = [f"ch_{i}" for i in range(len(chapters)) if i != ch_idx]
-                other_chapter_labels = {
-                    f"ch_{i}": f"→ {chapters[i]['name']}"
-                    for i in range(len(chapters)) if i != ch_idx
-                }
-                if unassigned:
-                    other_chapter_labels["__unassign__"] = "→ Non-assignés"
-                    other_chapters.append("__unassign__")
-
-                for ep_idx, ep in enumerate(eps):
-                    col_ep, col_up, col_down, col_move, col_del = st.columns([4, 1, 1, 2, 1])
-                    with col_ep:
-                        dur = f" ({ep.duration // 60:.0f}m)" if ep.duration else ""
-                        st.markdown(f"<small>📄 {ep.title[:60]}{dur}</small>", unsafe_allow_html=True)
-                    with col_up:
-                        if ep_idx > 0 and st.button("↑", key=f"up_{ch_idx}_{ep_idx}", help="Monter"):
-                            action_needed = ("move_ep_up", ch_idx, ep_idx)
-                    with col_down:
-                        if ep_idx < len(eps) - 1 and st.button("↓", key=f"dn_{ch_idx}_{ep_idx}", help="Descendre"):
-                            action_needed = ("move_ep_dn", ch_idx, ep_idx)
-                    with col_move:
-                        if other_chapters:
-                            dest = st.selectbox(
-                                "Déplacer vers",
-                                options=[""] + other_chapters,
-                                format_func=lambda x: "Déplacer…" if x == "" else other_chapter_labels.get(x, x),
-                                key=f"mv_{ch_idx}_{ep_idx}",
-                                label_visibility="collapsed"
-                            )
-                            if dest:
-                                action_needed = ("move_ep_to", ch_idx, ep_idx, dest)
-                    with col_del:
-                        if st.button("🗑️", key=f"del_ep_{ch_idx}_{ep_idx}", help="Retirer cet épisode du pack"):
-                            action_needed = ("del_ep", ch_idx, ep_idx)
-
-    # ── Unassigned pool ───────────────────────────────────────────────────────
-    if unassigned:
-        st.markdown("---")
-        with st.container(border=True):
-            st.markdown("**🗂 Épisodes non-assignés**")
-            chap_options = [f"ch_{i}" for i in range(len(chapters))]
-            chap_labels = {f"ch_{i}": chapters[i]["name"] for i in range(len(chapters))}
-            for ep_idx, ep in enumerate(unassigned):
-                col_ep, col_mv, col_del = st.columns([4, 2, 1])
-                with col_ep:
-                    dur = f" ({ep.duration // 60:.0f}m)" if ep.duration else ""
-                    st.markdown(f"<small>📄 {ep.title[:60]}{dur}</small>", unsafe_allow_html=True)
-                with col_mv:
-                    if chap_options:
-                        dest = st.selectbox(
-                            "Assigner à",
-                            options=[""] + chap_options,
-                            format_func=lambda x: "Assigner…" if x == "" else chap_labels.get(x, x),
-                            key=f"ua_mv_{ep_idx}",
-                            label_visibility="collapsed"
-                        )
-                        if dest:
-                            action_needed = ("assign_unassigned", ep_idx, dest)
-                with col_del:
-                    if st.button("🗑️", key=f"del_ua_{ep_idx}", help="Retirer cet épisode du pack"):
-                        action_needed = ("del_unassigned", ep_idx)
-
-    # ── Add chapter button ────────────────────────────────────────────────────
-    st.markdown("---")
-    if st.button("➕ Ajouter un chapitre vide", key='add_chapter'):
-        chapters.append({"name": f"Chapitre {len(chapters) + 1}", "episodes": []})
-        st.session_state.rss_chapters = chapters
-        st.rerun()
-
-    # ── Back / Generate ───────────────────────────────────────────────────────
-    col_back, col_gen = st.columns(2)
-    with col_back:
-        if st.button("← Retour à la sélection", use_container_width=True, key='back_to_sel'):
-            st.session_state.rss_chapter_mode = False
-            st.rerun()
-    with col_gen:
-        n_chapters = len([ch for ch in chapters if ch["episodes"]])
-        total_eps = sum(len(ch["episodes"]) for ch in chapters)
-        if st.button(
-            f"🚀 Générer ({n_chapters} chapitres, {total_eps} épisodes)",
-            type="primary",
-            use_container_width=True,
-            key='gen_chaptered',
-            disabled=(total_eps == 0)
-        ):
-            generate_pack_from_rss(feed, all_selected, chapters=chapters)
-
-    # ── Apply deferred actions (after rendering, to avoid mid-loop mutations) ─
-    if action_needed:
-        op = action_needed[0]
-
-        if op == "del_chap":
-            _, ci = action_needed
-            chapters.pop(ci)
-        elif op == "move_ep_up":
-            _, ci, ei = action_needed
-            eps = chapters[ci]["episodes"]
-            eps[ei - 1], eps[ei] = eps[ei], eps[ei - 1]
-            chapters[ci]["episodes"] = eps
-        elif op == "move_ep_dn":
-            _, ci, ei = action_needed
-            eps = chapters[ci]["episodes"]
-            eps[ei], eps[ei + 1] = eps[ei + 1], eps[ei]
-            chapters[ci]["episodes"] = eps
-        elif op == "move_ep_to":
-            _, ci, ei, dest = action_needed
-            ep = chapters[ci]["episodes"].pop(ei)
-            if dest == "__unassign__":
-                pass  # Just remove from chapter; it'll appear in unassigned
-            else:
-                di = int(dest.split("_")[1])
-                chapters[di]["episodes"].append(ep)
-        elif op == "assign_unassigned":
-            _, ui, dest = action_needed
-            di = int(dest.split("_")[1])
-            ep = unassigned[ui]
-            chapters[di]["episodes"].append(ep)
-        elif op in ("del_ep", "del_unassigned"):
-            if op == "del_ep":
-                _, ci, ei = action_needed
-                ep = chapters[ci]["episodes"].pop(ei)
-            else:
-                _, ui = action_needed
-                ep = unassigned[ui]
-            
-            # Remove from selected episodes
-            ep_id = ep.guid or ep.title
-            all_selected = st.session_state.rss_selected_episodes
-            st.session_state.rss_selected_episodes = [
-                e for e in all_selected if (e.guid or e.title) != ep_id
-            ]
-            
-            # Uncheck it in the global list so it doesn't reappear if we go back
-            feed = st.session_state.rss_feed
-            if feed:
-                for idx, feed_ep in enumerate(feed.episodes):
-                    if (feed_ep.guid or feed_ep.title) == ep_id:
-                        st.session_state[f'ep_{idx}'] = False
-
-        st.session_state.rss_chapters = chapters
-        st.rerun()
+        items.append(OrgItem(
+            id=item_id,
+            title=ep.title,
+            duration=ep.duration or None,
+            payload=ep,
+            meta={"season": ep.season, "year": year, "number": ep.episode_number},
+        ))
+    return items
 
 
 def render_extract_mode():
@@ -1196,25 +1056,31 @@ def render_pack_settings(key_prefix: str = "files"):
             st.session_state.pack_description = new_desc
 
 
-def generate_pack_from_files(audio_files, image_files):
-    """Génère un pack à partir des fichiers uploadés."""
+def generate_pack_from_files(audio_files, image_files, state: OrgState):
+    """Génère un pack à partir des fichiers uploadés et de l'organisation choisie."""
     session = get_session_manager()
-    
+
     with st.spinner("Préparation des fichiers..."):
         # Save uploaded files
         input_folder = os.path.join(session.session.input_dir, "stories")
         ensure_dir(input_folder)
-        
+
+        audio_paths = {}
         for audio in audio_files:
             path = os.path.join(input_folder, audio.name)
             with open(path, 'wb') as f:
                 f.write(audio.getbuffer())
-        
-        if image_files:
-            for img in image_files:
-                path = os.path.join(input_folder, img.name)
-                with open(path, 'wb') as f:
-                    f.write(img.getbuffer())
+            audio_paths[audio.name] = path
+
+        # Images associées, par convention « nom_audio.item.png »
+        item_images = {}
+        for img in (image_files or []):
+            path = os.path.join(input_folder, img.name)
+            with open(path, 'wb') as f:
+                f.write(img.getbuffer())
+            base, ext = os.path.splitext(img.name)
+            if base.endswith('.item'):
+                item_images[base[:-len('.item')]] = path
 
         # Save pack cover image if provided
         cover_image_path = None
@@ -1224,22 +1090,39 @@ def generate_pack_from_files(audio_files, image_files):
             with open(cover_image_path, 'wb') as f:
                 f.write(cover_file.getbuffer())
 
-    # Parse folder to tree
-    tree = parse_folder_to_tree(input_folder)
-    if not tree:
-        st.error("❌ Erreur lors de la création de la structure")
-        return
-
-    # Wrap in a root node with pack title
+    # ── Arbre construit depuis l'organiseur ──────────────────────────────────
     root = TreeNode(
         name=st.session_state.pack_title,
         path=input_folder,
         is_folder=True,
-        children=[tree] if tree.is_folder else [tree],
         item_image=cover_image_path  # Pack cover image (entrypoint node)
     )
 
-    
+    def make_story_node(item):
+        path = audio_paths.get(item.payload)
+        if not path:
+            return None
+        base = os.path.splitext(item.payload)[0]
+        return TreeNode(
+            name=clean_name(item.title),
+            path=path,
+            is_folder=False,
+            audio_file=path,
+            item_image=item_images.get(base),
+        )
+
+    def make_folder_node(folder, _hint_items):
+        return TreeNode(name=folder.name,
+                        path=os.path.join(input_folder, clean_name(folder.name)),
+                        is_folder=True)
+
+    root.children.extend(build_children(state, make_story_node, make_folder_node))
+
+    if not root.children:
+        st.error("❌ Aucune histoire à inclure dans le pack")
+        return
+
+
     # Build options
     options = BuildOptions(
         title=st.session_state.pack_title,
@@ -1286,33 +1169,40 @@ def generate_pack_from_files(audio_files, image_files):
         st.error("❌ Erreur lors de la génération du pack")
 
 
-def generate_pack_from_zip(zip_path: str):
-    """Génère un pack à partir d'un ZIP uploadé."""
-    session = get_session_manager()
-    
-    with st.spinner("Extraction du ZIP..."):
-        extract_dir = os.path.join(session.session.input_dir, "extracted")
-        if not extract_zip(zip_path, extract_dir):
-            st.error("❌ Erreur lors de l'extraction du ZIP")
-            return
-    
-    # Find the root folder
-    contents = os.listdir(extract_dir)
-    if len(contents) == 1 and os.path.isdir(os.path.join(extract_dir, contents[0])):
-        root_dir = os.path.join(extract_dir, contents[0])
-    else:
-        root_dir = extract_dir
-    
-    # Parse folder to tree
-    tree = parse_folder_to_tree(root_dir)
-    if not tree:
-        st.error("❌ Erreur lors de la création de la structure")
+def _folder_special(folder_path: str, names: tuple):
+    """Retourne le premier fichier spécial (0-item.mp3/png…) présent dans un dossier."""
+    for name in names:
+        candidate = os.path.join(folder_path, name)
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def generate_pack_from_zip(tree: TreeNode, state: OrgState):
+    """Génère un pack à partir d'un ZIP extrait et de l'organisation choisie."""
+    def make_story_node(item):
+        """Réutilise le TreeNode d'origine (fichiers associés compris), renommé."""
+        node = item.payload
+        node.name = clean_name(item.title)
+        node.children = []
+        return node
+
+    def make_folder_node(folder, _hint_items):
+        source = folder.id if os.path.isdir(folder.id) else tree.path
+        return TreeNode(name=folder.name, path=source, is_folder=True,
+                        item_audio=_folder_special(source, ('0-item.mp3', '0-item.wav')),
+                        item_image=_folder_special(source, ('0-item.png', '0-item.jpg')))
+
+    root = TreeNode(name=st.session_state.pack_title, path=tree.path, is_folder=True,
+                    item_audio=tree.item_audio, item_image=tree.item_image)
+    root.children.extend(build_children(state, make_story_node, make_folder_node))
+
+    if not root.children:
+        st.error("❌ Aucune histoire à inclure dans le pack")
         return
-    
-    # Update title if not set
-    if st.session_state.pack_title == "Mon Pack":
-        st.session_state.pack_title = tree.display_name
-    
+
+    tree = root
+
     # Build options
     options = BuildOptions(
         title=st.session_state.pack_title,
@@ -1358,35 +1248,29 @@ def generate_pack_from_zip(zip_path: str):
         st.error("❌ Erreur lors de la génération du pack")
 
 
-def generate_pack_from_rss(feed: RssFeed, selected_episodes: list, chapters: list = None):
-    """Génère un pack à partir d'un flux RSS et des épisodes sélectionnés.
-    
+def generate_pack_from_rss(feed: RssFeed, state: OrgState):
+    """Génère un pack à partir d'un flux RSS et de l'organisation choisie.
+
     Args:
         feed: Le flux RSS parsé
-        selected_episodes: Liste fusionnée de tous les épisodes sélectionnés
-        chapters: (optionnel) Liste de {"name": str, "episodes": [...]} pour un pack chapitré.
-                  Si None ou vide, comportement flat (épisodes directement sous la racine).
+        state: L'état de l'organiseur (épisodes conservés, chapitres, ordre).
     """
     from modules.rss_handler import (
         download_episode_audio, download_episode_image,
         download_feed_image
     )
-    
-    if not selected_episodes:
+
+    kept = state.kept
+    if not kept:
         st.error("❌ Aucun épisode sélectionné")
         return
-    
+
     session = get_session_manager()
     input_folder = os.path.join(session.session.input_dir, "podcast")
     ensure_dir(input_folder)
-    
-    # Determine episode list to download
-    # When using chapters, download all episodes present in the chapters
-    if chapters:
-        eps_to_download = [ep for ch in chapters for ep in ch["episodes"]]
-    else:
-        eps_to_download = selected_episodes
-    
+
+    eps_to_download = [item.payload for item in kept]
+
     # Progress tracking
     total_steps = len(eps_to_download) + 5
     current_step = 0
@@ -1422,15 +1306,17 @@ def generate_pack_from_rss(feed: RssFeed, selected_episodes: list, chapters: lis
         item_image=feed_image_path
     )
 
-    def make_story_node(ep):
-        """Return a story TreeNode for a downloaded episode, or None if not downloaded."""
+    def make_story_node(item):
+        """Nœud histoire pour un épisode téléchargé, ou None s'il a échoué."""
+        ep = item.payload
         if not ep.audio_path:
             return None
-            
-        name = clean_name(ep.title)
+
+        # Le titre vient de l'organiseur : il peut avoir été renommé par l'utilisateur
+        name = clean_name(item.title)
         if st.session_state.get("rss_prefix_ep_num", True) and ep.episode_number:
             name = f"Épisode {ep.episode_number} - {name}"
-            
+
         return TreeNode(
             name=name,
             path=ep.audio_path,
@@ -1439,38 +1325,18 @@ def generate_pack_from_rss(feed: RssFeed, selected_episodes: list, chapters: lis
             item_image=ep.image_path
         )
 
-    if chapters:
-        # ── Chaptered mode ────────────────────────────────────────────────────
-        for ch in chapters:
-            ch_eps = [ep for ep in ch["episodes"] if ep.audio_path]
-            if not ch_eps:
-                continue  # Skip empty chapters
-            
-            # Chapter folder node: use first episode image if available, else feed image
-            ch_image = ch_eps[0].image_path if ch_eps[0].image_path else feed_image_path
-            ch_folder = os.path.join(input_folder, clean_name(ch["name"]))
-            ensure_dir(ch_folder)
-            
-            ch_node = TreeNode(
-                name=ch["name"],
-                path=ch_folder,
-                is_folder=True,
-                item_image=ch_image
-            )
-            for ep in ch_eps:
-                story = make_story_node(ep)
-                if story:
-                    ch_node.children.append(story)
-            
-            if ch_node.children:
-                root.children.append(ch_node)
-    else:
-        # ── Flat mode (no chapters) ───────────────────────────────────────────
-        for ep in eps_to_download:
-            story = make_story_node(ep)
-            if story:
-                root.children.append(story)
-    
+    def make_folder_node(folder, hint_items):
+        """Nœud chapitre : illustré par la 1re image d'épisode disponible, sinon le podcast."""
+        image = next(
+            (i.payload.image_path for i in hint_items if getattr(i.payload, 'image_path', None)),
+            feed_image_path,
+        )
+        path = os.path.join(input_folder, clean_name(folder.name))
+        ensure_dir(path)
+        return TreeNode(name=folder.name, path=path, is_folder=True, item_image=image)
+
+    root.children.extend(build_children(state, make_story_node, make_folder_node))
+
     if not root.children:
         st.error("❌ Aucun épisode n'a pu être téléchargé")
         return
@@ -1513,13 +1379,9 @@ def generate_pack_from_rss(feed: RssFeed, selected_episodes: list, chapters: lis
             'source': 'rss',
             'title': feed.title,
             'episodes': len(eps_to_download),
-            'chaptered': bool(chapters)
+            'chaptered': bool(state.folders)
         })
-        
-        # Reset chapter mode
-        st.session_state.rss_chapter_mode = False
-        st.session_state.rss_chapters = None
-        
+
         st.rerun()
     else:
         st.error("❌ Erreur lors de la génération du pack")
