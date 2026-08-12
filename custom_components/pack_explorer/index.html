@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 14px; color: #e6e6e6; background: transparent;
+    -webkit-user-select: none; user-select: none;
+  }
+  .px-wrap { display: flex; flex-direction: column; gap: 8px; }
+
+  /* ── Barre d'outils ─────────────────────────────────────────────────── */
+  .px-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .px-btn {
+    background: rgba(255,255,255,.08); color: #ddd; border: 1px solid rgba(255,255,255,.12);
+    border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer; white-space: nowrap;
+  }
+  .px-btn:hover:not(:disabled) { background: rgba(255,255,255,.16); }
+  .px-btn:disabled { opacity: .4; cursor: default; }
+  .px-btn-primary { background: #FF6B35; border-color: #FF6B35; color: #fff; font-weight: 600; }
+  .px-btn-primary:hover:not(:disabled) { background: #ff7d4d; }
+  .px-sep { width: 1px; height: 22px; background: rgba(255,255,255,.14); margin: 0 2px; }
+  .px-input, .px-select {
+    background: rgba(255,255,255,.06); color: #e6e6e6; border: 1px solid rgba(255,255,255,.14);
+    border-radius: 6px; padding: 6px 8px; font-size: 13px; font-family: inherit;
+  }
+  .px-input:focus, .px-select:focus { outline: none; border-color: #FF6B35; }
+  .px-spacer { flex: 1; }
+  .px-count { font-size: 12px; opacity: .7; white-space: nowrap; }
+
+  /* ── Panneaux ───────────────────────────────────────────────────────── */
+  .px-panes { display: flex; gap: 8px; min-height: 0; }
+  .px-pane {
+    border: 1px solid rgba(255,255,255,.12); border-radius: 8px;
+    background: rgba(255,255,255,.02); overflow: auto; min-height: 0;
+  }
+  .px-tree { width: 34%; min-width: 190px; padding: 6px; }
+  .px-list { flex: 1; padding: 6px; }
+  .px-pane-head {
+    position: sticky; top: -6px; z-index: 2; margin: -6px -6px 6px; padding: 8px 10px;
+    background: #1b1f27; border-bottom: 1px solid rgba(255,255,255,.1);
+    font-size: 12px; text-transform: uppercase; letter-spacing: .04em; opacity: .75;
+  }
+
+  /* ── Arbre ──────────────────────────────────────────────────────────── */
+  .px-node { display: flex; align-items: center; gap: 4px; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+  .px-node:hover { background: rgba(255,255,255,.07); }
+  .px-node.px-active { background: rgba(255,107,53,.22); }
+  .px-node.px-drop { background: rgba(255,107,53,.38); outline: 1px solid #FF6B35; }
+  .px-caret { width: 14px; text-align: center; opacity: .65; font-size: 10px; flex: 0 0 14px; }
+  .px-caret.px-empty { visibility: hidden; }
+  .px-node-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .px-node-n { font-size: 11px; opacity: .5; }
+
+  /* ── Liste ──────────────────────────────────────────────────────────── */
+  .px-row {
+    display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px;
+    cursor: default; border-top: 2px solid transparent; border-bottom: 2px solid transparent;
+  }
+  .px-row:hover { background: rgba(255,255,255,.06); }
+  .px-row.px-sel { background: rgba(255,107,53,.26); }
+  .px-row.px-drop { background: rgba(255,107,53,.38); outline: 1px solid #FF6B35; }
+  .px-row.px-ins-before { border-top-color: #FF6B35; }
+  .px-row.px-ins-after { border-bottom-color: #FF6B35; }
+  .px-row.px-cut { opacity: .45; font-style: italic; }
+  .px-row.px-dropped .px-title { text-decoration: line-through; opacity: .55; }
+  .px-ico { flex: 0 0 18px; text-align: center; }
+  .px-pos { flex: 0 0 34px; font-size: 11px; opacity: .45; text-align: right; }
+  .px-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .px-dur { flex: 0 0 auto; font-size: 11px; opacity: .5; }
+  .px-empty-msg { padding: 24px; text-align: center; opacity: .45; font-size: 13px; }
+  .px-edit {
+    flex: 1; background: #0e1117; color: #fff; border: 1px solid #FF6B35;
+    border-radius: 4px; padding: 3px 6px; font-size: 14px; font-family: inherit;
+  }
+
+  /* ── Fil d'Ariane ───────────────────────────────────────────────────── */
+  .px-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 12px; }
+  .px-crumb { padding: 3px 7px; border-radius: 5px; cursor: pointer; opacity: .8; }
+  .px-crumb:hover { background: rgba(255,255,255,.1); opacity: 1; }
+  .px-crumb.px-drop { background: rgba(255,107,53,.38); outline: 1px solid #FF6B35; }
+  .px-crumb-sep { opacity: .35; }
+
+  /* ── Menu contextuel ────────────────────────────────────────────────── */
+  .px-menu {
+    position: fixed; z-index: 50; min-width: 190px; padding: 4px;
+    background: #21262f; border: 1px solid rgba(255,255,255,.16); border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  }
+  .px-menu button {
+    display: block; width: 100%; text-align: left; background: none; border: none;
+    color: #e6e6e6; padding: 7px 10px; border-radius: 5px; font-size: 13px;
+    cursor: pointer; font-family: inherit;
+  }
+  .px-menu button:hover:not(:disabled) { background: rgba(255,255,255,.12); }
+  .px-menu button:disabled { opacity: .35; cursor: default; }
+  .px-menu hr { border: none; border-top: 1px solid rgba(255,255,255,.12); margin: 4px 2px; }
+  .px-menu .px-danger { color: #ff8a8a; }
+
+  .px-hint { font-size: 11.5px; opacity: .55; }
+  .px-drag-ghost {
+    position: fixed; top: -1000px; left: -1000px; padding: 6px 12px; border-radius: 6px;
+    background: #FF6B35; color: #fff; font-size: 13px; font-weight: 600;
+  }
+  .px-warn { color: #ffb86b; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="px-wrap" id="px-root">
+  <div class="px-empty-msg">Chargement de l'explorateur…</div>
+</div>
+<div class="px-drag-ghost" id="px-ghost"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  // ─── Protocole Streamlit (implémenté à la main : pas d'étape de build) ────
+  const ROOT = "__root__";
+  const DROPPED = "__dropped__";
+
+  function post(type, payload) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, payload), "*");
+  }
+  function setFrameHeight(h) { post("streamlit:setFrameHeight", { height: h }); }
+  function setValue(value) { post("streamlit:setComponentValue", { value, dataType: "json" }); }
+
+  // ─── État ────────────────────────────────────────────────────────────────
+  const S = {
+    folders: [],        // [{id, name, parent}] — l'ordre porte l'ordre des frères
+    items: [],          // [{id, title, folder, duration}] — l'ordre porte l'ordre du pack
+    selected: new Set(),
+    expanded: new Set([ROOT]),
+    current: ROOT,      // dossier affiché dans le panneau de droite
+    anchor: null,       // ancre pour la sélection Maj+clic
+    clipboard: null,    // {ids:Set, folders:Set}
+    filter: "",
+    nonce: 0,
+    sig: null,
+    height: 540,
+    itemNoun: "histoire",
+    ready: false,
+  };
+
+  const norm = (f) => (f === null || f === undefined ? ROOT : f);
+
+  // ─── Lecture du modèle ───────────────────────────────────────────────────
+  const folderById = (id) => S.folders.find((f) => f.id === id) || null;
+  const childFolders = (pid) => S.folders.filter((f) => norm(f.parent) === norm(pid));
+  const folderItems = (fid) => S.items.filter((i) => norm(i.folder) === norm(fid));
+
+  function folderName(fid) {
+    if (norm(fid) === ROOT) return "Racine du pack";
+    if (fid === DROPPED) return "Écartés";
+    const f = folderById(fid);
+    return f ? f.name : "?";
+  }
+
+  function ancestors(fid) {
+    const out = [];
+    let cur = folderById(fid);
+    while (cur) { out.unshift(cur); cur = cur.parent ? folderById(cur.parent) : null; }
+    return out;
+  }
+
+  function isDescendant(candidateId, maybeAncestorId) {
+    let cur = folderById(candidateId);
+    while (cur) {
+      if (cur.id === maybeAncestorId) return true;
+      cur = cur.parent ? folderById(cur.parent) : null;
+    }
+    return false;
+  }
+
+  /** Nombre d'histoires contenues, sous-dossiers compris. */
+  function deepCount(fid) {
+    let n = folderItems(fid).length;
+    for (const sub of childFolders(fid)) n += deepCount(sub.id);
+    return n;
+  }
+
+  /** Position dans le pack (dossiers d'abord, en profondeur, puis la racine). */
+  function packOrder() {
+    const out = [];
+    const walk = (fid) => {
+      for (const it of folderItems(fid)) out.push(it.id);
+      for (const sub of childFolders(fid)) walk(sub.id);
+    };
+    for (const top of childFolders(ROOT)) walk(top.id);
+    for (const it of folderItems(ROOT)) out.push(it.id);
+    return new Map(out.map((id, n) => [id, n + 1]));
+  }
+
+  // ─── Mutations ───────────────────────────────────────────────────────────
+
+  function uid() {
+    return "px-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  /** Déplace des histoires dans `target`, en fin de dossier (ou à `beforeId`). */
+  function moveItems(ids, target, beforeId) {
+    const moving = S.items.filter((i) => ids.has(i.id));
+    if (!moving.length) return false;
+    if (target === DROPPED) moving.forEach((i) => { i.folder = DROPPED; });
+    else moving.forEach((i) => { i.folder = norm(target) === ROOT ? null : target; });
+
+    const rest = S.items.filter((i) => !ids.has(i.id));
+    let at;
+    if (beforeId) {
+      at = rest.findIndex((i) => i.id === beforeId);
+      if (at < 0) at = rest.length;
+    } else {
+      // fin du bloc du dossier de destination
+      at = rest.length;
+      for (let k = rest.length - 1; k >= 0; k--) {
+        if (norm(rest[k].folder) === norm(target)) { at = k + 1; break; }
+      }
+    }
+    S.items = rest.slice(0, at).concat(moving, rest.slice(at));
+    return true;
+  }
+
+  /** Déplace des dossiers sous `target` (refuse les cycles). */
+  function moveFolders(ids, target) {
+    if (target === DROPPED) return false;
+    let changed = false;
+    for (const id of ids) {
+      if (id === target || isDescendant(target, id)) continue; // cycle
+      const f = folderById(id);
+      if (!f) continue;
+      f.parent = norm(target) === ROOT ? null : target;
+      changed = true;
+    }
+    return changed;
+  }
+
+  function newFolder(parent) {
+    const f = { id: uid(), name: "Nouveau chapitre", parent: norm(parent) === ROOT ? null : parent };
+    S.folders.push(f);
+    S.expanded.add(norm(parent));
+    return f;
+  }
+
+  /** Supprime un dossier : son contenu remonte au parent. */
+  function removeFolder(fid) {
+    const f = folderById(fid);
+    if (!f) return;
+    const up = f.parent || null;
+    S.items.forEach((i) => { if (i.folder === fid) i.folder = up; });
+    S.folders.forEach((s) => { if (s.parent === fid) s.parent = up; });
+    S.folders = S.folders.filter((x) => x.id !== fid);
+    if (S.current === fid) S.current = norm(up);
+  }
+
+  function setDropped(ids, dropped) {
+    let changed = false;
+    S.items.forEach((i) => {
+      if (!ids.has(i.id)) return;
+      if (dropped && i.folder !== DROPPED) { i.prevFolder = i.folder; i.folder = DROPPED; changed = true; }
+      else if (!dropped && i.folder === DROPPED) { i.folder = i.prevFolder || null; changed = true; }
+    });
+    return changed;
+  }
+
+  // ─── Synchronisation vers Python ─────────────────────────────────────────
+  function sync() {
+    S.nonce += 1;
+    setValue({
+      nonce: S.nonce,
+      folders: S.folders.map((f) => ({ id: f.id, name: f.name, parent: f.parent || null })),
+      items: S.items.map((i) => ({
+        id: i.id,
+        title: i.title,
+        folder: i.folder === DROPPED ? DROPPED : (norm(i.folder) === ROOT ? null : i.folder),
+      })),
+    });
+  }
+
+  /** Applique une modification : re-rend puis notifie Python. */
+  function commit() { render(); sync(); }
+
+  // ─── Sélection ───────────────────────────────────────────────────────────
+  function visibleRows() {
+    const subs = childFolders(S.current).map((f) => ({ kind: "folder", id: f.id, label: f.name }));
+    let its = folderItems(S.current);
+    if (S.filter) its = its.filter((i) => i.title.toLowerCase().includes(S.filter));
+    return subs.concat(its.map((i) => ({ kind: "item", id: i.id, label: i.title })));
+  }
+
+  function selectRow(id, ev) {
+    const rows = visibleRows();
+    if (ev.shiftKey && S.anchor) {
+      const a = rows.findIndex((r) => r.id === S.anchor);
+      const b = rows.findIndex((r) => r.id === id);
+      if (a >= 0 && b >= 0) {
+        if (!ev.ctrlKey && !ev.metaKey) S.selected.clear();
+        for (let k = Math.min(a, b); k <= Math.max(a, b); k++) S.selected.add(rows[k].id);
+      }
+    } else if (ev.ctrlKey || ev.metaKey) {
+      if (S.selected.has(id)) S.selected.delete(id); else S.selected.add(id);
+      S.anchor = id;
+    } else {
+      S.selected.clear();
+      S.selected.add(id);
+      S.anchor = id;
+    }
+    render();
+  }
+
+  const selectedItemIds = () => new Set([...S.selected].filter((id) => S.items.some((i) => i.id === id)));
+  const selectedFolderIds = () => new Set([...S.selected].filter((id) => folderById(id)));
+
+  // ─── Glisser-déposer ─────────────────────────────────────────────────────
+  const DND = { active: false, expandTimer: null };
+
+  function dragPayload(id) {
+    // On glisse la sélection si l'élément tiré en fait partie, sinon lui seul.
+    if (!S.selected.has(id)) { S.selected.clear(); S.selected.add(id); S.anchor = id; render(); }
+    return { items: selectedItemIds(), folders: selectedFolderIds() };
+  }
+
+  function onDragStart(ev, id) {
+    const p = dragPayload(id);
+    DND.active = true;
+    DND.items = p.items;
+    DND.folders = p.folders;
+    ev.dataTransfer.effectAllowed = "move";
+    ev.dataTransfer.setData("text/plain", id);
+    const n = p.items.size + p.folders.size;
+    const ghost = document.getElementById("px-ghost");
+    ghost.textContent = n > 1 ? `${n} éléments` : (folderById(id) ? folderName(id) : (S.items.find((i) => i.id === id) || {}).title || "");
+    ev.dataTransfer.setDragImage(ghost, 10, 10);
+  }
+
+  function onDragEnd() {
+    DND.active = false;
+    clearTimeout(DND.expandTimer);
+    document.querySelectorAll(".px-drop,.px-ins-before,.px-ins-after")
+      .forEach((el) => el.classList.remove("px-drop", "px-ins-before", "px-ins-after"));
+  }
+
+  /** Dépôt sur un dossier (arbre, ligne de liste, fil d'Ariane). */
+  function dropOnFolder(target) {
+    let changed = moveFolders(DND.folders || new Set(), target);
+    if ((DND.items || new Set()).size) changed = moveItems(DND.items, target) || changed;
+    onDragEnd();
+    if (changed) commit();
+  }
+
+  function dropOnRow(beforeId) {
+    const changed = moveItems(DND.items || new Set(), S.current, beforeId);
+    onDragEnd();
+    if (changed) commit();
+  }
+
+  function markDrop(el, on) { if (el) el.classList.toggle("px-drop", on); }
+
+  function attachFolderDrop(el, fid) {
+    el.addEventListener("dragover", (ev) => {
+      if (!DND.active) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = "move";
+      markDrop(el, true);
+      // Dépliage automatique au survol, comme dans l'Explorateur
+      if (!S.expanded.has(norm(fid)) && childFolders(fid).length && !DND.expandTimer) {
+        DND.expandTimer = setTimeout(() => {
+          S.expanded.add(norm(fid)); DND.expandTimer = null; render();
+        }, 700);
+      }
+    });
+    el.addEventListener("dragleave", () => {
+      markDrop(el, false);
+      clearTimeout(DND.expandTimer); DND.expandTimer = null;
+    });
+    el.addEventListener("drop", (ev) => { ev.preventDefault(); ev.stopPropagation(); dropOnFolder(fid); });
+  }
+
+  // ─── Renommage en ligne ──────────────────────────────────────────────────
+  function startRename(id) {
+    const row = document.querySelector(`[data-rid="${CSS.escape(id)}"] .px-title, [data-fid="${CSS.escape(id)}"] .px-node-label`);
+    if (!row) return;
+    const folder = folderById(id);
+    const current = folder ? folder.name : (S.items.find((i) => i.id === id) || {}).title || "";
+    const input = document.createElement("input");
+    input.className = "px-edit";
+    input.value = current;
+    row.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      const v = input.value.trim();
+      if (save && v && v !== current) {
+        if (folder) folder.name = v;
+        else { const it = S.items.find((i) => i.id === id); if (it) it.title = v; }
+        commit();
+      } else render();
+    };
+    input.addEventListener("blur", () => finish(true));
+    input.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+      if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+    });
+  }
+
+  // ─── Menu contextuel ─────────────────────────────────────────────────────
+  function closeMenu() { const m = document.getElementById("px-menu"); if (m) m.remove(); }
+
+  function openMenu(x, y, id) {
+    closeMenu();
+    if (id && !S.selected.has(id)) { S.selected.clear(); S.selected.add(id); S.anchor = id; render(); }
+
+    const items = selectedItemIds();
+    const folders = selectedFolderIds();
+    const nSel = items.size + folders.size;
+    const allDropped = items.size > 0 && [...items].every((i) => (S.items.find((x) => x.id === i) || {}).folder === DROPPED);
+
+    const menu = document.createElement("div");
+    menu.className = "px-menu";
+    menu.id = "px-menu";
+
+    const add = (label, fn, opts = {}) => {
+      const b = document.createElement("button");
+      b.textContent = label;
+      if (opts.danger) b.className = "px-danger";
+      b.disabled = !!opts.disabled;
+      b.addEventListener("click", () => { closeMenu(); fn(); });
+      menu.appendChild(b);
+    };
+    const sep = () => menu.appendChild(document.createElement("hr"));
+
+    if (folders.size === 1 && items.size === 0) {
+      add("📂 Ouvrir", () => { S.current = [...folders][0]; S.expanded.add(norm([...folders][0])); render(); });
+    }
+    add("✏️ Renommer  (F2)", () => startRename(id), { disabled: nSel !== 1 });
+    sep();
+    add("✂️ Couper  (Ctrl+X)", () => { S.clipboard = { items, folders }; render(); }, { disabled: nSel === 0 });
+    add("📋 Coller ici  (Ctrl+V)", pasteHere, { disabled: !S.clipboard });
+    sep();
+    add("📁 Nouveau chapitre ici", () => { newFolder(S.current); commit(); });
+    if (allDropped) add("↩️ Restaurer dans le pack", () => { if (setDropped(items, false)) commit(); });
+    else add("🗑 Écarter du pack  (Suppr)", () => { if (setDropped(items, true)) commit(); }, { disabled: items.size === 0 });
+    if (folders.size) {
+      sep();
+      add("❌ Supprimer le chapitre", () => {
+        folders.forEach(removeFolder); S.selected.clear(); commit();
+      }, { danger: true });
+    }
+
+    document.body.appendChild(menu);
+    const r = menu.getBoundingClientRect();
+    menu.style.left = Math.min(x, window.innerWidth - r.width - 8) + "px";
+    menu.style.top = Math.min(y, window.innerHeight - r.height - 8) + "px";
+  }
+
+  function pasteHere() {
+    if (!S.clipboard) return;
+    let changed = moveFolders(S.clipboard.folders, S.current);
+    changed = moveItems(S.clipboard.items, S.current) || changed;
+    S.clipboard = null;
+    if (changed) commit(); else render();
+  }
+
+  // ─── Rendu ───────────────────────────────────────────────────────────────
+  function render() {
+    const root = document.getElementById("px-root");
+    const order = packOrder();
+    const nKept = S.items.filter((i) => i.folder !== DROPPED).length;
+    const nDropped = S.items.length - nKept;
+
+    root.innerHTML = "";
+
+    // Barre d'outils
+    const bar = document.createElement("div");
+    bar.className = "px-toolbar";
+    bar.innerHTML = `
+      <button class="px-btn px-btn-primary" data-a="newfolder">📁 Nouveau chapitre</button>
+      <button class="px-btn" data-a="rename">✏️ Renommer</button>
+      <button class="px-btn" data-a="drop">🗑 Écarter</button>
+      <button class="px-btn" data-a="restore">↩️ Restaurer</button>
+      <span class="px-sep"></span>
+      <select class="px-select" data-a="moveto"><option value="">Déplacer vers…</option></select>
+      <span class="px-sep"></span>
+      <button class="px-btn" data-a="sortaz">Trier A→Z</button>
+      <button class="px-btn" data-a="split">🔀 Découper…</button>
+      <button class="px-btn" data-a="flatten">Tout à la racine</button>
+      <span class="px-spacer"></span>
+      <input class="px-input" data-a="filter" placeholder="🔎 Filtrer…" value="${S.filter.replace(/"/g, "&quot;")}">
+      <span class="px-count"><b>${nKept}</b> ${S.itemNoun}(s) · <b>${S.folders.length}</b> chapitre(s)${nDropped ? ` · ${nDropped} écarté(s)` : ""}</span>`;
+    root.appendChild(bar);
+
+    // Options du sélecteur « Déplacer vers » (toutes profondeurs)
+    const sel = bar.querySelector('[data-a="moveto"]');
+    const addOpt = (fid, depth) => {
+      const o = document.createElement("option");
+      o.value = fid;
+      o.textContent = " ".repeat(depth * 3) + (depth ? "↳ " : "") + folderName(fid);
+      sel.appendChild(o);
+    };
+    addOpt(ROOT, 0);
+    (function walk(pid, d) {
+      for (const f of childFolders(pid)) { addOpt(f.id, d); walk(f.id, d + 1); }
+    })(ROOT, 1);
+    addOpt(DROPPED, 0);
+
+    // Panneaux
+    const panes = document.createElement("div");
+    panes.className = "px-panes";
+    panes.style.height = S.height + "px";
+
+    // ── Arbre ──
+    const tree = document.createElement("div");
+    tree.className = "px-pane px-tree";
+    const th = document.createElement("div");
+    th.className = "px-pane-head";
+    th.textContent = "Chapitres";
+    tree.appendChild(th);
+
+    const node = (fid, depth, label, icon) => {
+      const el = document.createElement("div");
+      el.className = "px-node" + (norm(S.current) === norm(fid) ? " px-active" : "");
+      el.style.paddingLeft = 6 + depth * 14 + "px";
+      el.dataset.fid = fid === null ? ROOT : fid;
+      const kids = childFolders(fid);
+      const open = S.expanded.has(norm(fid));
+      const n = fid === DROPPED ? S.items.filter((i) => i.folder === DROPPED).length : deepCount(fid);
+      el.innerHTML =
+        `<span class="px-caret${kids.length ? "" : " px-empty"}">${open ? "▾" : "▸"}</span>` +
+        `<span class="px-ico">${icon}</span>` +
+        `<span class="px-node-label">${escapeHtml(label)}</span>` +
+        `<span class="px-node-n">${n || ""}</span>`;
+
+      el.querySelector(".px-caret").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (open) S.expanded.delete(norm(fid)); else S.expanded.add(norm(fid));
+        render();
+      });
+      el.addEventListener("click", () => { S.current = norm(fid); S.expanded.add(norm(fid)); S.selected.clear(); render(); });
+      el.addEventListener("contextmenu", (ev) => { ev.preventDefault(); openMenu(ev.clientX, ev.clientY, folderById(fid) ? fid : null); });
+      if (folderById(fid)) {
+        el.draggable = true;
+        el.addEventListener("dragstart", (ev) => onDragStart(ev, fid));
+        el.addEventListener("dragend", onDragEnd);
+      }
+      attachFolderDrop(el, fid);
+      tree.appendChild(el);
+      if (open) for (const k of kids) node(k.id, depth + 1, k.name, "📁");
+    };
+
+    node(ROOT, 0, "Racine du pack", "📦");
+    if (nDropped) node(DROPPED, 0, "Écartés (hors pack)", "🗑");
+
+    // ── Liste ──
+    const list = document.createElement("div");
+    list.className = "px-pane px-list";
+    const lh = document.createElement("div");
+    lh.className = "px-pane-head";
+    lh.appendChild(crumbs());
+    list.appendChild(lh);
+
+    const rows = [];
+    for (const f of childFolders(S.current)) rows.push({ kind: "folder", obj: f });
+    let its = folderItems(S.current);
+    if (S.filter) its = its.filter((i) => i.title.toLowerCase().includes(S.filter));
+    for (const i of its) rows.push({ kind: "item", obj: i });
+
+    if (!rows.length) {
+      const e = document.createElement("div");
+      e.className = "px-empty-msg";
+      e.textContent = S.filter ? "Aucun élément ne correspond au filtre." : "Dossier vide — glissez-y des histoires.";
+      list.appendChild(e);
+    }
+
+    for (const r of rows) {
+      const el = document.createElement("div");
+      const isFolder = r.kind === "folder";
+      const id = r.obj.id;
+      el.className = "px-row"
+        + (S.selected.has(id) ? " px-sel" : "")
+        + (S.clipboard && (S.clipboard.items.has(id) || S.clipboard.folders.has(id)) ? " px-cut" : "")
+        + (!isFolder && r.obj.folder === DROPPED ? " px-dropped" : "");
+      el.dataset.rid = id;
+      el.draggable = true;
+
+      const pos = isFolder ? "" : (order.get(id) || "");
+      el.innerHTML =
+        `<span class="px-ico">${isFolder ? "📁" : "🎵"}</span>` +
+        `<span class="px-pos">${pos}</span>` +
+        `<span class="px-title">${escapeHtml(isFolder ? r.obj.name : r.obj.title)}</span>` +
+        `<span class="px-dur">${isFolder ? deepCount(id) + " élém." : fmtDur(r.obj.duration)}</span>`;
+
+      el.addEventListener("click", (ev) => selectRow(id, ev));
+      el.addEventListener("dblclick", () => {
+        if (isFolder) { S.current = id; S.expanded.add(norm(id)); S.selected.clear(); render(); }
+        else startRename(id);
+      });
+      el.addEventListener("contextmenu", (ev) => { ev.preventDefault(); openMenu(ev.clientX, ev.clientY, id); });
+      el.addEventListener("dragstart", (ev) => onDragStart(ev, id));
+      el.addEventListener("dragend", onDragEnd);
+
+      if (isFolder) {
+        attachFolderDrop(el, id);
+      } else {
+        el.addEventListener("dragover", (ev) => {
+          if (!DND.active || !(DND.items || new Set()).size) return;
+          ev.preventDefault();
+          const rect = el.getBoundingClientRect();
+          const after = ev.clientY > rect.top + rect.height / 2;
+          el.classList.toggle("px-ins-before", !after);
+          el.classList.toggle("px-ins-after", after);
+        });
+        el.addEventListener("dragleave", () => el.classList.remove("px-ins-before", "px-ins-after"));
+        el.addEventListener("drop", (ev) => {
+          ev.preventDefault(); ev.stopPropagation();
+          const rect = el.getBoundingClientRect();
+          const after = ev.clientY > rect.top + rect.height / 2;
+          if (after) {
+            const sibs = folderItems(S.current).filter((x) => !DND.items.has(x.id));
+            const k = sibs.findIndex((x) => x.id === id);
+            dropOnRow(k >= 0 && k + 1 < sibs.length ? sibs[k + 1].id : null);
+          } else dropOnRow(id);
+        });
+      }
+      list.appendChild(el);
+    }
+
+    // Déposer dans le vide = déposer dans le dossier courant
+    attachFolderDrop(list, S.current);
+
+    panes.appendChild(tree);
+    panes.appendChild(list);
+    root.appendChild(panes);
+
+    const hint = document.createElement("div");
+    hint.className = "px-hint";
+    hint.textContent = "Glissez pour déplacer ou réordonner · Ctrl/Maj + clic pour sélectionner plusieurs · "
+      + "clic droit pour le menu · F2 renommer · Suppr écarter · double-clic ouvre un chapitre";
+    root.appendChild(hint);
+
+    bindToolbar(bar);
+    setFrameHeight(document.body.scrollHeight + 10);
+  }
+
+  function crumbs() {
+    const wrap = document.createElement("div");
+    wrap.className = "px-crumbs";
+    const chain = [{ id: ROOT, name: "Racine du pack" }].concat(
+      S.current === DROPPED ? [{ id: DROPPED, name: "Écartés" }] : ancestors(S.current)
+    );
+    chain.forEach((c, k) => {
+      if (k) {
+        const s = document.createElement("span");
+        s.className = "px-crumb-sep"; s.textContent = "›";
+        wrap.appendChild(s);
+      }
+      const b = document.createElement("span");
+      b.className = "px-crumb";
+      b.textContent = c.name;
+      b.addEventListener("click", () => { S.current = norm(c.id); S.selected.clear(); render(); });
+      attachFolderDrop(b, c.id);   // remonter d'un niveau par glisser-déposer
+      wrap.appendChild(b);
+    });
+    return wrap;
+  }
+
+  function bindToolbar(bar) {
+    const items = selectedItemIds();
+    const nSel = S.selected.size;
+    bar.querySelector('[data-a="rename"]').disabled = nSel !== 1;
+    bar.querySelector('[data-a="drop"]').disabled = items.size === 0;
+    bar.querySelector('[data-a="restore"]').disabled = items.size === 0;
+
+    bar.querySelector('[data-a="newfolder"]').onclick = () => { newFolder(S.current); commit(); };
+    bar.querySelector('[data-a="rename"]').onclick = () => { if (nSel === 1) startRename([...S.selected][0]); };
+    bar.querySelector('[data-a="drop"]').onclick = () => { if (setDropped(items, true)) commit(); };
+    bar.querySelector('[data-a="restore"]').onclick = () => { if (setDropped(items, false)) commit(); };
+    bar.querySelector('[data-a="sortaz"]').onclick = () => {
+      const inFolder = folderItems(S.current).slice().sort((a, b) => a.title.localeCompare(b.title, "fr"));
+      moveItems(new Set(inFolder.map((i) => i.id)), S.current);
+      // réinsère dans l'ordre trié
+      const ids = new Set(inFolder.map((i) => i.id));
+      const rest = S.items.filter((i) => !ids.has(i.id));
+      let at = rest.length;
+      for (let k = rest.length - 1; k >= 0; k--) {
+        if (norm(rest[k].folder) === norm(S.current)) { at = k + 1; break; }
+      }
+      S.items = rest.slice(0, at).concat(inFolder, rest.slice(at));
+      commit();
+    };
+    bar.querySelector('[data-a="flatten"]').onclick = () => {
+      if (!confirm("Supprimer tous les chapitres et remettre les histoires à la racine ?")) return;
+      S.items.forEach((i) => { if (i.folder !== DROPPED) i.folder = null; });
+      S.folders = [];
+      S.current = ROOT;
+      commit();
+    };
+    bar.querySelector('[data-a="split"]').onclick = () => {
+      const raw = prompt("Découper les histoires de la racine en chapitres de combien d'épisodes ?", "10");
+      const n = parseInt(raw, 10);
+      if (!n || n < 1) return;
+      const kept = folderItems(ROOT);
+      if (!kept.length) { alert("Aucune histoire à la racine à découper."); return; }
+      for (let start = 0; start < kept.length; start += n) {
+        const f = newFolder(ROOT);
+        f.name = "Chapitre " + (Math.floor(start / n) + 1);
+        moveItems(new Set(kept.slice(start, start + n).map((i) => i.id)), f.id);
+      }
+      commit();
+    };
+    bar.querySelector('[data-a="moveto"]').onchange = (ev) => {
+      const t = ev.target.value;
+      if (!t) return;
+      let changed = moveFolders(selectedFolderIds(), t);
+      changed = moveItems(selectedItemIds(), t) || changed;
+      if (changed) commit(); else render();
+    };
+    const f = bar.querySelector('[data-a="filter"]');
+    f.oninput = () => {
+      S.filter = f.value.trim().toLowerCase();
+      const pos = f.selectionStart;
+      render();
+      const nf = document.querySelector('[data-a="filter"]');
+      if (nf) { nf.focus(); nf.setSelectionRange(pos, pos); }
+    };
+  }
+
+  const escapeHtml = (s) => String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+  function fmtDur(sec) {
+    if (!sec) return "";
+    const m = Math.floor(sec / 60);
+    return m ? m + " min" : Math.round(sec) + " s";
+  }
+
+  // ─── Clavier ─────────────────────────────────────────────────────────────
+  document.addEventListener("keydown", (ev) => {
+    if (ev.target && ev.target.tagName === "INPUT") return;
+    if (ev.key === "F2" && S.selected.size === 1) { ev.preventDefault(); startRename([...S.selected][0]); }
+    else if (ev.key === "Delete") { ev.preventDefault(); if (setDropped(selectedItemIds(), true)) commit(); }
+    else if ((ev.ctrlKey || ev.metaKey) && ev.key === "a") {
+      ev.preventDefault();
+      visibleRows().forEach((r) => S.selected.add(r.id));
+      render();
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "x") {
+      S.clipboard = { items: selectedItemIds(), folders: selectedFolderIds() }; render();
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "v") { pasteHere(); }
+    else if (ev.key === "Escape") { S.selected.clear(); S.clipboard = null; closeMenu(); render(); }
+  });
+  document.addEventListener("click", closeMenu);
+  window.addEventListener("blur", onDragEnd);
+
+  // ─── Réception des données Python ────────────────────────────────────────
+  window.addEventListener("message", (ev) => {
+    if (!ev.data || ev.data.type !== "streamlit:render") return;
+    const a = ev.data.args || {};
+    S.height = a.height || 540;
+    S.itemNoun = a.itemNoun || "histoire";
+
+    // On ne ré-initialise que si la source a changé : sinon un simple rerun
+    // Streamlit écraserait le travail en cours de l'utilisateur.
+    if (a.signature !== S.sig) {
+      S.sig = a.signature;
+      S.folders = (a.folders || []).map((f) => ({ id: f.id, name: f.name, parent: f.parent || null }));
+      S.items = (a.items || []).map((i) => ({
+        id: i.id, title: i.title, folder: i.folder === undefined ? null : i.folder, duration: i.duration,
+      }));
+      S.selected.clear();
+      S.clipboard = null;
+      S.current = ROOT;
+      S.expanded = new Set([ROOT]);
+      S.folders.forEach((f) => { if (!f.parent) S.expanded.add(ROOT); });
+    }
+    render();
+  });
+
+  post("streamlit:componentReady", { apiVersion: 1 });
+  setFrameHeight(200);
+})();
+</script>
+</body>
+</html>
