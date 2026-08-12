@@ -65,6 +65,8 @@
   .px-row.px-ins-before { border-top-color: #FF6B35; }
   .px-row.px-ins-after { border-bottom-color: #FF6B35; }
   .px-row.px-cut { opacity: .45; font-style: italic; }
+  /* Ligne sous le curseur clavier : visible même au sein d'une sélection */
+  .px-row.px-cursor { outline: 1px dashed rgba(255,255,255,.55); outline-offset: -2px; }
   .px-row.px-dropped .px-title { text-decoration: line-through; opacity: .55; }
   .px-ico { flex: 0 0 18px; text-align: center; }
   .px-pos { flex: 0 0 34px; font-size: 11px; opacity: .45; text-align: right; }
@@ -136,7 +138,8 @@
     selected: new Set(),
     expanded: new Set([ROOT]),
     current: ROOT,
-    anchor: null,
+    anchor: null,      // origine d'une sélection étendue (Maj + clic / Maj + flèches)
+    cursor: null,      // ligne sous le curseur clavier
     clipboard: null,
     filter: "",
     undo: [],
@@ -309,7 +312,19 @@
   }
 
   // ─── Synchronisation vers Python ─────────────────────────────────────────
+  let selSyncTimer = null;
+
+  /** Envoi différé, réservé aux changements de sélection.
+   *  Chaque envoi provoque un rerun Streamlit : sans cela, une flèche maintenue
+   *  en déclencherait un par touche. Les changements de structure, eux, partent
+   *  immédiatement via `commit()`. */
+  function syncSelectionSoon() {
+    clearTimeout(selSyncTimer);
+    selSyncTimer = setTimeout(sync, 300);
+  }
+
   function sync() {
+    clearTimeout(selSyncTimer);   // l'envoi qui part ici porte déjà la sélection
     S.nonce += 1;
     setValue({
       nonce: S.nonce,
@@ -350,8 +365,51 @@
     } else {
       S.selected.clear(); S.selected.add(id); S.anchor = id;
     }
+    S.cursor = id;
     render();
-    sync();  // Python a besoin de la sélection (édition d'image, actions ciblées)
+    syncSelectionSoon();  // Python a besoin de la sélection (édition d'image, actions ciblées)
+  }
+
+  /**
+   * Déplace le curseur clavier ; avec `extend`, étend la sélection depuis l'ancre.
+   *
+   * @param {number|string} to  -1 / +1 pour un cran, "first" / "last" pour une extrémité.
+   */
+  function moveCursor(to, extend) {
+    const rows = currentRows();
+    if (!rows.length) return;
+
+    const from = rows.findIndex((r) => r.obj.id === S.cursor);
+    let next;
+    if (to === "first") next = 0;
+    else if (to === "last") next = rows.length - 1;
+    else if (from < 0) next = to > 0 ? 0 : rows.length - 1;  // première frappe
+    else next = Math.min(rows.length - 1, Math.max(0, from + to));
+
+    S.cursor = rows[next].obj.id;
+
+    if (extend) {
+      if (!S.anchor || rows.findIndex((r) => r.obj.id === S.anchor) < 0) {
+        S.anchor = rows[from >= 0 ? from : next].obj.id;
+      }
+      const a = rows.findIndex((r) => r.obj.id === S.anchor);
+      S.selected.clear();
+      for (let k = Math.min(a, next); k <= Math.max(a, next); k++) S.selected.add(rows[k].obj.id);
+    } else {
+      S.selected.clear();
+      S.selected.add(S.cursor);
+      S.anchor = S.cursor;
+    }
+
+    render();
+    revealCursor();
+    syncSelectionSoon();
+  }
+
+  function revealCursor() {
+    if (!S.cursor) return;
+    const el = document.querySelector(`[data-rid="${CSS.escape(S.cursor)}"]`);
+    if (el) el.scrollIntoView({ block: "nearest" });
   }
 
   const selectedItemIds = () => new Set([...S.selected].filter((id) => S.items.some((i) => i.id === id)));
@@ -468,7 +526,11 @@
 
     if (folders.size === 1 && items.size === 0) {
       const fid = [...folders][0];
-      add("📂 Ouvrir", () => { S.current = fid; S.expanded.add(norm(fid)); S.selected.clear(); render(); });
+      add("📂 Ouvrir", () => {
+        S.current = fid; S.expanded.add(norm(fid));
+        S.selected.clear(); S.cursor = null; S.anchor = null;
+        render(); syncSelectionSoon();
+      });
     }
     add("✏️ Renommer  (F2)", () => startRename(id), { disabled: nSel !== 1 });
     sep();
@@ -513,6 +575,12 @@
   // ─── Rendu ───────────────────────────────────────────────────────────────
   function render() {
     const root = document.getElementById("px-root");
+
+    // Curseur/ancre devenus orphelins (suppression, « tout à la racine », annulation)
+    const alive = (id) => id && (S.items.some((i) => i.id === id) || !!folderById(id));
+    if (!alive(S.cursor)) S.cursor = null;
+    if (!alive(S.anchor)) S.anchor = null;
+
     const order = packOrder();
     const nKept = S.items.filter((i) => i.folder !== DROPPED).length;
     const nDropped = S.items.length - nKept;
@@ -580,7 +648,9 @@
         render();
       });
       el.addEventListener("click", () => {
-        S.current = norm(fid); S.expanded.add(norm(fid)); S.selected.clear(); S.filter = ""; render();
+        S.current = norm(fid); S.expanded.add(norm(fid));
+        S.selected.clear(); S.cursor = null; S.anchor = null; S.filter = "";
+        render(); syncSelectionSoon();
       });
       el.addEventListener("contextmenu", (ev) => {
         ev.preventDefault(); openMenu(ev.clientX, ev.clientY, folderById(fid) ? fid : null);
@@ -624,6 +694,7 @@
       const el = document.createElement("div");
       el.className = "px-row"
         + (S.selected.has(id) ? " px-sel" : "")
+        + (S.cursor === id ? " px-cursor" : "")
         + (S.clipboard && (S.clipboard.items.has(id) || S.clipboard.folders.has(id)) ? " px-cut" : "")
         + (!isFolder && r.obj.folder === DROPPED ? " px-dropped" : "");
       el.dataset.rid = id;
@@ -637,8 +708,11 @@
 
       el.addEventListener("click", (ev) => selectRow(id, ev));
       el.addEventListener("dblclick", () => {
-        if (isFolder) { S.current = id; S.expanded.add(norm(id)); S.selected.clear(); render(); }
-        else startRename(id);
+        if (isFolder) {
+          S.current = id; S.expanded.add(norm(id));
+          S.selected.clear(); S.cursor = null; S.anchor = null;
+          render(); syncSelectionSoon();
+        } else startRename(id);
       });
       el.addEventListener("contextmenu", (ev) => { ev.preventDefault(); openMenu(ev.clientX, ev.clientY, id); });
       el.addEventListener("dragstart", (ev) => onDragStart(ev, id));
@@ -714,7 +788,8 @@
     const hint = document.createElement("div");
     hint.className = "px-hint";
     hint.textContent = "Glisser pour déplacer ou réordonner (bords d'un chapitre = le classer entre deux) · "
-      + "Ctrl/Maj + clic = sélection multiple · clic droit = menu · F2 renommer · Suppr écarter · Ctrl+Z annuler";
+      + "Ctrl/Maj + clic ou ↑↓ (Maj pour étendre) = sélection multiple · Entrée ouvre un chapitre · "
+      + "clic droit = menu · F2 renommer · Suppr écarter · Ctrl+Z annuler";
     root.appendChild(hint);
 
     bindToolbar(bar);
@@ -736,7 +811,11 @@
       const b = document.createElement("span");
       b.className = "px-crumb";
       b.textContent = c.name;
-      b.addEventListener("click", () => { S.current = norm(c.id); S.selected.clear(); render(); });
+      b.addEventListener("click", () => {
+        S.current = norm(c.id);
+        S.selected.clear(); S.cursor = null; S.anchor = null;
+        render(); syncSelectionSoon();
+      });
       attachFolderDrop(b, c.id);      // remonter d'un niveau au glisser-déposer
       wrap.appendChild(b);
     });
@@ -824,17 +903,44 @@
   document.addEventListener("keydown", (ev) => {
     if (ev.target && ev.target.tagName === "INPUT") return;
     const ctrl = ev.ctrlKey || ev.metaKey;
+    // Navigation clavier : flèches pour déplacer le curseur, Maj pour étendre
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      moveCursor(ev.key === "ArrowDown" ? 1 : -1, ev.shiftKey);
+      return;
+    }
+    if (ev.key === "Home" || ev.key === "End") {
+      ev.preventDefault();
+      moveCursor(ev.key === "Home" ? "first" : "last", ev.shiftKey);
+      return;
+    }
+    if (ev.key === "Enter" && S.cursor && !ctrl) {
+      const folder = folderById(S.cursor);
+      if (folder) {   // ouvrir le chapitre sous le curseur
+        ev.preventDefault();
+        S.current = folder.id; S.expanded.add(norm(folder.id));
+        S.selected.clear(); S.cursor = null; S.anchor = null;
+        render(); syncSelectionSoon();
+        return;
+      }
+    }
     if (ev.key === "F2" && S.selected.size === 1) { ev.preventDefault(); startRename([...S.selected][0]); }
     else if (ev.key === "Delete") {
       ev.preventDefault(); pushUndo();
       if (setDropped(selectedItemIds(), true)) commit(); else S.undo.pop();
     } else if (ctrl && ev.key.toLowerCase() === "z") { ev.preventDefault(); undo(); }
     else if (ctrl && ev.key.toLowerCase() === "a") {
-      ev.preventDefault(); currentRows().forEach((r) => S.selected.add(r.obj.id)); render(); sync();
+      ev.preventDefault();
+      const rows = currentRows();
+      rows.forEach((r) => S.selected.add(r.obj.id));
+      if (rows.length) { S.anchor = rows[0].obj.id; S.cursor = rows[rows.length - 1].obj.id; }
+      render(); syncSelectionSoon();
     } else if (ctrl && ev.key.toLowerCase() === "x") {
       S.clipboard = { items: selectedItemIds(), folders: selectedFolderIds() }; render();
     } else if (ctrl && ev.key.toLowerCase() === "v") { pasteHere(); }
-    else if (ev.key === "Escape") { S.selected.clear(); S.clipboard = null; closeMenu(); render(); }
+    else if (ev.key === "Escape") {
+      S.selected.clear(); S.clipboard = null; closeMenu(); render(); syncSelectionSoon();
+    }
   });
   document.addEventListener("click", closeMenu);
   window.addEventListener("blur", onDragEnd);
@@ -861,6 +967,8 @@
       S.undo = [];
       S.filter = "";
       S.current = ROOT;
+      S.cursor = null;
+      S.anchor = null;
       S.expanded = new Set([ROOT]);
     }
     render();
