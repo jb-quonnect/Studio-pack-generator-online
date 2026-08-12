@@ -68,15 +68,6 @@ from modules.rss_handler import parse_rss_feed, RssFeed, RssEpisode, download_ep
 from modules.story_generator import load_story_pack
 from modules.lunii_converter import LuniiPackConverter, is_lunii_pack, validate_studio_pack
 
-# Composant d'exploration (prototype). Importé ici pour repérer tout de suite une
-# installation incomplète ; sa déclaration Streamlit, elle, est faite au premier
-# rendu (cf. custom_components/pack_explorer).
-try:
-    from custom_components.pack_explorer import pack_explorer
-except Exception as _exc:  # pragma: no cover — dépend du déploiement
-    pack_explorer = None
-    logger.warning(f"Composant pack_explorer indisponible : {_exc}")
-
 # Configuration de la page
 st.set_page_config(
     page_title="Studio Pack Generator Online",
@@ -1698,7 +1689,7 @@ def check_dependencies():
 
 def render_top_nav(active: str):
     """Barre de navigation façon onglets (pilotable par code, contrairement à st.tabs)."""
-    c1, c2, c3, _ = st.columns([1, 1, 1.3, 2.4])
+    c1, c2, _ = st.columns([1, 1, 3])
     with c1:
         if st.button("🆕 Créer un pack", use_container_width=True,
                      type="primary" if active == "create" else "secondary",
@@ -1710,12 +1701,6 @@ def render_top_nav(active: str):
                      type="primary" if active == "lunii" else "secondary",
                      key="nav_lunii"):
             st.session_state.view = "lunii"
-            st.rerun()
-    with c3:
-        if st.button("🧪 Explorateur (bêta)", use_container_width=True,
-                     type="primary" if active == "explorer" else "secondary",
-                     key="nav_explorer"):
-            st.session_state.view = "explorer"
             st.rerun()
     st.markdown("")
 
@@ -1847,132 +1832,6 @@ def render_lunii_view():
     _render_lunii_manager(autoinstall=autoinstall)
 
 
-def _demo_explorer_data():
-    """Jeu d'essai réaliste pour le prototype : 3 niveaux, ~120 épisodes."""
-    folders = [
-        {"id": "f-s1", "name": "Saison 1", "parent": None},
-        {"id": "f-s1-a", "name": "Partie A", "parent": "f-s1"},
-        {"id": "f-s1-b", "name": "Partie B", "parent": "f-s1"},
-        {"id": "f-s1-b-1", "name": "Bonus", "parent": "f-s1-b"},
-        {"id": "f-s2", "name": "Saison 2", "parent": None},
-        {"id": "f-hs", "name": "Hors-série", "parent": None},
-    ]
-    placement = (
-        [("f-s1-a", 18), ("f-s1-b", 16), ("f-s1-b-1", 5), ("f-s2", 30), ("f-hs", 12)]
-    )
-    items, n = [], 0
-    for fid, count in placement:
-        for _ in range(count):
-            n += 1
-            items.append({
-                "id": f"e-{n}", "title": f"Épisode {n} — Une histoire à écouter",
-                "folder": fid, "duration": 300 + (n % 11) * 47,
-            })
-    for k in range(1, 16):  # quelques épisodes restés à la racine
-        n += 1
-        items.append({
-            "id": f"e-{n}", "title": f"Épisode hors chapitre {k}",
-            "folder": None, "duration": 240 + k * 13,
-        })
-    return folders, items
-
-
-def render_explorer_prototype():
-    """Prototype du nouvel organiseur (explorateur type Windows).
-
-    Additif : ne remplace encore rien. Sert à valider le glisser-déposer, la
-    profondeur illimitée et la fluidité avant de le brancher sur les 4 sources.
-    """
-    st.markdown("### 🧪 Nouvel organiseur — prototype")
-    st.caption(
-        "Glissez les histoires vers un chapitre de l'arbre (à gauche) ou réordonnez-les "
-        "dans la liste. Sélection multiple avec Ctrl/Maj, clic droit pour le menu, "
-        "F2 pour renommer, Suppr pour écarter. Les chapitres peuvent être imbriqués "
-        "sans limite de profondeur."
-    )
-
-    source = st.radio(
-        "Données",
-        options=["demo", "pack"],
-        format_func=lambda x: "Jeu d'essai (120 épisodes, 3 niveaux)"
-        if x == "demo" else "Mon pack en cours",
-        horizontal=True,
-        key="explorer_source",
-    )
-
-    if source == "pack":
-        from ui.organizer import get_state
-        state = None
-        for ns in ("pack", "rss", "files", "zip"):
-            state = get_state(ns)
-            if state is not None and state.items:
-                break
-        if state is None or not state.items:
-            st.info("Aucun pack en cours. Générez un pack, ou utilisez le jeu d'essai.")
-            return
-        folders = [{"id": f.id, "name": f.name, "parent": f.parent} for f in state.folders]
-        items = [{"id": i.id, "title": i.title, "folder": i.folder, "duration": i.duration}
-                 for i in state.items]
-        signature = f"pack:{len(items)}:{len(folders)}"
-    else:
-        folders, items = _demo_explorer_data()
-        signature = f"demo:{len(items)}"
-
-    if pack_explorer is None:
-        st.error("Composant explorateur indisponible (voir les logs du serveur).")
-        return
-
-    result = pack_explorer(
-        folders, items, signature=signature, height=520,
-        item_noun="épisode", key="explorer_proto",
-    )
-
-    st.markdown("---")
-    if not result:
-        st.info(
-            "👆 Faites une modification (déplacement, renommage, nouveau chapitre) : "
-            "la structure renvoyée à Python s'affichera ici."
-        )
-        return
-
-    res_folders = result.get("folders", [])
-    res_items = result.get("items", [])
-    kept = [i for i in res_items if i.get("folder") != "__dropped__"]
-    st.success(
-        f"✅ Structure reçue par Python — {len(kept)} épisode(s) conservé(s), "
-        f"{len(res_items) - len(kept)} écarté(s), {len(res_folders)} chapitre(s)."
-    )
-
-    depth_by_id, max_depth = {}, 0
-    by_id = {f["id"]: f for f in res_folders}
-    for f in res_folders:
-        d, cur = 1, f
-        while cur.get("parent") and cur["parent"] in by_id:
-            cur = by_id[cur["parent"]]
-            d += 1
-        depth_by_id[f["id"]] = d
-        max_depth = max(max_depth, d)
-    st.caption(f"Profondeur maximale utilisée : {max_depth} niveau(x).")
-
-    with st.expander("Voir la structure renvoyée"):
-        lines = []
-
-        def walk(parent, indent):
-            for f in res_folders:
-                if (f.get("parent") or None) == parent:
-                    lines.append("  " * indent + f"📁 {f['name']}")
-                    for i in res_items:
-                        if i.get("folder") == f["id"]:
-                            lines.append("  " * (indent + 1) + f"🎵 {i['title']}")
-                    walk(f["id"], indent + 1)
-
-        walk(None, 0)
-        for i in res_items:
-            if i.get("folder") is None:
-                lines.append(f"🎵 {i['title']}")
-        st.code("\n".join(lines) or "(vide)", language=None)
-
-
 def main():
     """Point d'entrée principal de l'application."""
     # Initialisation
@@ -1991,10 +1850,7 @@ def main():
 
     view = st.session_state.get('view', 'home')
 
-    if view == 'explorer':
-        render_top_nav('explorer')
-        render_explorer_prototype()
-    elif view == 'lunii':
+    if view == 'lunii':
         render_top_nav('lunii')
         render_lunii_view()
     elif view == 'create':

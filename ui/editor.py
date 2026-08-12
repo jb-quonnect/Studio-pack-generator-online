@@ -78,21 +78,25 @@ def _pack_to_org(pack: StoryPack) -> Tuple[List[OrgItem], List[OrgFolder], Optio
     def is_menu(node: StageNode) -> bool:
         return node.type == 'menu' or bool(options_of(node))
 
-    for node in top_level:
-        if not is_menu(node):
-            items.append(make_item(node, ROOT))
-            continue
+    # Parcours récursif : les chapitres peuvent être imbriqués sans limite
+    # (cf. `_build_node` dans modules/pack_builder.py, qui descend jusqu'à 10).
+    visited: set = set()
 
-        folder = OrgFolder(id=node.uuid, name=node.name, payload=node)
-        folders.append(folder)
-        for child in options_of(node):
-            if is_menu(child):
-                sub = OrgFolder(id=child.uuid, name=child.name, parent=folder.id, payload=child)
-                folders.append(sub)
-                for leaf in options_of(child):
-                    items.append(make_item(leaf, sub.id))
+    def walk(nodes: List[StageNode], parent_id: Optional[str], depth: int = 0) -> None:
+        if depth > 12:
+            return
+        for node in nodes:
+            if node.uuid in visited:   # garde-fou : graphe cyclique
+                continue
+            visited.add(node.uuid)
+            if is_menu(node):
+                folder = OrgFolder(id=node.uuid, name=node.name, parent=parent_id, payload=node)
+                folders.append(folder)
+                walk(options_of(node), folder.id, depth + 1)
             else:
-                items.append(make_item(child, folder.id))
+                items.append(make_item(node, parent_id))
+
+    walk(top_level, ROOT)
 
     return items, folders, entrypoint
 
@@ -254,7 +258,7 @@ def render_pack_editor(pack: StoryPack, story_json_path: str):
             st.session_state.editing_image_uuid = selected_items[0].id
             st.rerun()
     elif state.selected:
-        st.caption("🖼️ Cochez une seule ligne pour en modifier l'image.")
+        st.caption("🖼️ Sélectionnez une seule histoire pour en modifier l'image.")
 
     editing = st.session_state.get('editing_image_uuid')
     if editing:

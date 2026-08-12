@@ -41,7 +41,7 @@
   .px-pane-head {
     position: sticky; top: -6px; z-index: 2; margin: -6px -6px 6px; padding: 8px 10px;
     background: #1b1f27; border-bottom: 1px solid rgba(255,255,255,.1);
-    font-size: 12px; text-transform: uppercase; letter-spacing: .04em; opacity: .75;
+    font-size: 12px; opacity: .85;
   }
 
   /* ── Arbre ──────────────────────────────────────────────────────────── */
@@ -69,6 +69,8 @@
   .px-ico { flex: 0 0 18px; text-align: center; }
   .px-pos { flex: 0 0 34px; font-size: 11px; opacity: .45; text-align: right; }
   .px-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .px-path { flex: 0 0 auto; font-size: 11px; opacity: .5; max-width: 38%; overflow: hidden;
+             text-overflow: ellipsis; white-space: nowrap; }
   .px-dur { flex: 0 0 auto; font-size: 11px; opacity: .5; }
   .px-empty-msg { padding: 24px; text-align: center; opacity: .45; font-size: 13px; }
   .px-edit {
@@ -78,14 +80,14 @@
 
   /* ── Fil d'Ariane ───────────────────────────────────────────────────── */
   .px-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 12px; }
-  .px-crumb { padding: 3px 7px; border-radius: 5px; cursor: pointer; opacity: .8; }
+  .px-crumb { padding: 3px 7px; border-radius: 5px; cursor: pointer; opacity: .85; }
   .px-crumb:hover { background: rgba(255,255,255,.1); opacity: 1; }
   .px-crumb.px-drop { background: rgba(255,107,53,.38); outline: 1px solid #FF6B35; }
   .px-crumb-sep { opacity: .35; }
 
   /* ── Menu contextuel ────────────────────────────────────────────────── */
   .px-menu {
-    position: fixed; z-index: 50; min-width: 190px; padding: 4px;
+    position: fixed; z-index: 50; min-width: 200px; padding: 4px;
     background: #21262f; border: 1px solid rgba(255,255,255,.16); border-radius: 8px;
     box-shadow: 0 8px 24px rgba(0,0,0,.5);
   }
@@ -104,7 +106,6 @@
     position: fixed; top: -1000px; left: -1000px; padding: 6px 12px; border-radius: 6px;
     background: #FF6B35; color: #fff; font-size: 13px; font-weight: 600;
   }
-  .px-warn { color: #ffb86b; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -120,33 +121,32 @@
   // ─── Protocole Streamlit (implémenté à la main : pas d'étape de build) ────
   const ROOT = "__root__";
   const DROPPED = "__dropped__";
+  const MAX_UNDO = 40;
 
   function post(type, payload) {
     window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, payload), "*");
   }
-  function setFrameHeight(h) { post("streamlit:setFrameHeight", { height: h }); }
-  function setValue(value) { post("streamlit:setComponentValue", { value, dataType: "json" }); }
+  const setFrameHeight = (h) => post("streamlit:setFrameHeight", { height: h });
+  const setValue = (value) => post("streamlit:setComponentValue", { value, dataType: "json" });
 
   // ─── État ────────────────────────────────────────────────────────────────
   const S = {
     folders: [],        // [{id, name, parent}] — l'ordre porte l'ordre des frères
-    items: [],          // [{id, title, folder, duration}] — l'ordre porte l'ordre du pack
+    items: [],          // [{id, title, folder, duration}] — l'ordre au sein d'un dossier compte
     selected: new Set(),
     expanded: new Set([ROOT]),
-    current: ROOT,      // dossier affiché dans le panneau de droite
-    anchor: null,       // ancre pour la sélection Maj+clic
-    clipboard: null,    // {ids:Set, folders:Set}
+    current: ROOT,
+    anchor: null,
+    clipboard: null,
     filter: "",
+    undo: [],
     nonce: 0,
     sig: null,
     height: 540,
     itemNoun: "histoire",
-    ready: false,
   };
 
   const norm = (f) => (f === null || f === undefined ? ROOT : f);
-
-  // ─── Lecture du modèle ───────────────────────────────────────────────────
   const folderById = (id) => S.folders.find((f) => f.id === id) || null;
   const childFolders = (pid) => S.folders.filter((f) => norm(f.parent) === norm(pid));
   const folderItems = (fid) => S.items.filter((i) => norm(i.folder) === norm(fid));
@@ -160,28 +160,34 @@
 
   function ancestors(fid) {
     const out = [];
-    let cur = folderById(fid);
-    while (cur) { out.unshift(cur); cur = cur.parent ? folderById(cur.parent) : null; }
+    let cur = folderById(fid), guard = 0;
+    while (cur && guard++ < 50) { out.unshift(cur); cur = cur.parent ? folderById(cur.parent) : null; }
     return out;
   }
 
+  const pathLabel = (fid) => {
+    if (fid === DROPPED) return "Écartés";
+    const a = ancestors(fid);
+    return a.length ? a.map((f) => f.name).join(" › ") : "Racine";
+  };
+
   function isDescendant(candidateId, maybeAncestorId) {
-    let cur = folderById(candidateId);
-    while (cur) {
+    let cur = folderById(candidateId), guard = 0;
+    while (cur && guard++ < 50) {
       if (cur.id === maybeAncestorId) return true;
       cur = cur.parent ? folderById(cur.parent) : null;
     }
     return false;
   }
 
-  /** Nombre d'histoires contenues, sous-dossiers compris. */
   function deepCount(fid) {
     let n = folderItems(fid).length;
     for (const sub of childFolders(fid)) n += deepCount(sub.id);
     return n;
   }
 
-  /** Position dans le pack (dossiers d'abord, en profondeur, puis la racine). */
+  /** Position dans le pack : pour chaque dossier, ses histoires puis ses sous-dossiers ;
+   *  les histoires restées à la racine viennent en dernier (cf. build_children côté Python). */
   function packOrder() {
     const out = [];
     const walk = (fid) => {
@@ -193,18 +199,42 @@
     return new Map(out.map((id, n) => [id, n + 1]));
   }
 
-  // ─── Mutations ───────────────────────────────────────────────────────────
+  const uid = () => "px-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
-  function uid() {
-    return "px-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  // ─── Annulation ──────────────────────────────────────────────────────────
+  function snapshot() {
+    return JSON.stringify({
+      folders: S.folders,
+      items: S.items.map((i) => ({ id: i.id, title: i.title, folder: i.folder, duration: i.duration, prevFolder: i.prevFolder })),
+      current: S.current,
+    });
+  }
+  function pushUndo() {
+    S.undo.push(snapshot());
+    if (S.undo.length > MAX_UNDO) S.undo.shift();
+  }
+  function undo() {
+    const snap = S.undo.pop();
+    if (!snap) return;
+    const d = JSON.parse(snap);
+    S.folders = d.folders;
+    S.items = d.items;
+    S.current = d.current;
+    S.selected.clear();
+    render();
+    sync();
   }
 
-  /** Déplace des histoires dans `target`, en fin de dossier (ou à `beforeId`). */
+  // ─── Mutations ───────────────────────────────────────────────────────────
+
+  /** Déplace des histoires dans `target`, en fin de dossier (ou avant `beforeId`). */
   function moveItems(ids, target, beforeId) {
     const moving = S.items.filter((i) => ids.has(i.id));
     if (!moving.length) return false;
-    if (target === DROPPED) moving.forEach((i) => { i.folder = DROPPED; });
-    else moving.forEach((i) => { i.folder = norm(target) === ROOT ? null : target; });
+    moving.forEach((i) => {
+      if (target === DROPPED) { if (i.folder !== DROPPED) i.prevFolder = i.folder; i.folder = DROPPED; }
+      else i.folder = norm(target) === ROOT ? null : target;
+    });
 
     const rest = S.items.filter((i) => !ids.has(i.id));
     let at;
@@ -212,7 +242,6 @@
       at = rest.findIndex((i) => i.id === beforeId);
       if (at < 0) at = rest.length;
     } else {
-      // fin du bloc du dossier de destination
       at = rest.length;
       for (let k = rest.length - 1; k >= 0; k--) {
         if (norm(rest[k].folder) === norm(target)) { at = k + 1; break; }
@@ -222,18 +251,33 @@
     return true;
   }
 
-  /** Déplace des dossiers sous `target` (refuse les cycles). */
+  /** Imbrique des dossiers dans `target` (refuse les cycles). */
   function moveFolders(ids, target) {
     if (target === DROPPED) return false;
     let changed = false;
     for (const id of ids) {
-      if (id === target || isDescendant(target, id)) continue; // cycle
+      if (id === target || isDescendant(target, id)) continue;  // cycle
       const f = folderById(id);
       if (!f) continue;
       f.parent = norm(target) === ROOT ? null : target;
       changed = true;
     }
     return changed;
+  }
+
+  /** Réordonne des dossiers parmi leurs frères, avant `beforeId`. */
+  function reorderFolders(ids, beforeId) {
+    const ref = folderById(beforeId);
+    if (!ref) return false;
+    const parent = ref.parent || null;
+    const moving = S.folders.filter((f) => ids.has(f.id) && !isDescendant(beforeId, f.id) && f.id !== beforeId);
+    if (!moving.length) return false;
+    moving.forEach((f) => { f.parent = parent; });
+    const rest = S.folders.filter((f) => !moving.includes(f));
+    let at = rest.findIndex((f) => f.id === beforeId);
+    if (at < 0) at = rest.length;
+    S.folders = rest.slice(0, at).concat(moving, rest.slice(at));
+    return true;
   }
 
   function newFolder(parent) {
@@ -275,120 +319,107 @@
         title: i.title,
         folder: i.folder === DROPPED ? DROPPED : (norm(i.folder) === ROOT ? null : i.folder),
       })),
+      selected: [...S.selected],
     });
   }
-
-  /** Applique une modification : re-rend puis notifie Python. */
-  function commit() { render(); sync(); }
+  const commit = () => { render(); sync(); };
 
   // ─── Sélection ───────────────────────────────────────────────────────────
-  function visibleRows() {
-    const subs = childFolders(S.current).map((f) => ({ kind: "folder", id: f.id, label: f.name }));
-    let its = folderItems(S.current);
-    if (S.filter) its = its.filter((i) => i.title.toLowerCase().includes(S.filter));
-    return subs.concat(its.map((i) => ({ kind: "item", id: i.id, label: i.title })));
+  function currentRows() {
+    if (S.filter) {
+      return S.items
+        .filter((i) => i.title.toLowerCase().includes(S.filter))
+        .map((i) => ({ kind: "item", obj: i, path: pathLabel(i.folder) }));
+    }
+    return childFolders(S.current).map((f) => ({ kind: "folder", obj: f }))
+      .concat(folderItems(S.current).map((i) => ({ kind: "item", obj: i })));
   }
 
   function selectRow(id, ev) {
-    const rows = visibleRows();
+    const rows = currentRows();
     if (ev.shiftKey && S.anchor) {
-      const a = rows.findIndex((r) => r.id === S.anchor);
-      const b = rows.findIndex((r) => r.id === id);
+      const a = rows.findIndex((r) => r.obj.id === S.anchor);
+      const b = rows.findIndex((r) => r.obj.id === id);
       if (a >= 0 && b >= 0) {
         if (!ev.ctrlKey && !ev.metaKey) S.selected.clear();
-        for (let k = Math.min(a, b); k <= Math.max(a, b); k++) S.selected.add(rows[k].id);
+        for (let k = Math.min(a, b); k <= Math.max(a, b); k++) S.selected.add(rows[k].obj.id);
       }
     } else if (ev.ctrlKey || ev.metaKey) {
       if (S.selected.has(id)) S.selected.delete(id); else S.selected.add(id);
       S.anchor = id;
     } else {
-      S.selected.clear();
-      S.selected.add(id);
-      S.anchor = id;
+      S.selected.clear(); S.selected.add(id); S.anchor = id;
     }
     render();
+    sync();  // Python a besoin de la sélection (édition d'image, actions ciblées)
   }
 
   const selectedItemIds = () => new Set([...S.selected].filter((id) => S.items.some((i) => i.id === id)));
   const selectedFolderIds = () => new Set([...S.selected].filter((id) => folderById(id)));
 
   // ─── Glisser-déposer ─────────────────────────────────────────────────────
-  const DND = { active: false, expandTimer: null };
-
-  function dragPayload(id) {
-    // On glisse la sélection si l'élément tiré en fait partie, sinon lui seul.
-    if (!S.selected.has(id)) { S.selected.clear(); S.selected.add(id); S.anchor = id; render(); }
-    return { items: selectedItemIds(), folders: selectedFolderIds() };
-  }
+  const DND = { active: false, items: new Set(), folders: new Set(), expandTimer: null };
 
   function onDragStart(ev, id) {
-    const p = dragPayload(id);
+    if (!S.selected.has(id)) { S.selected.clear(); S.selected.add(id); S.anchor = id; render(); }
     DND.active = true;
-    DND.items = p.items;
-    DND.folders = p.folders;
+    DND.items = selectedItemIds();
+    DND.folders = selectedFolderIds();
     ev.dataTransfer.effectAllowed = "move";
     ev.dataTransfer.setData("text/plain", id);
-    const n = p.items.size + p.folders.size;
+    const n = DND.items.size + DND.folders.size;
     const ghost = document.getElementById("px-ghost");
-    ghost.textContent = n > 1 ? `${n} éléments` : (folderById(id) ? folderName(id) : (S.items.find((i) => i.id === id) || {}).title || "");
+    ghost.textContent = n > 1 ? `${n} éléments`
+      : (folderById(id) ? folderName(id) : (S.items.find((i) => i.id === id) || {}).title || "");
     ev.dataTransfer.setDragImage(ghost, 10, 10);
   }
 
   function onDragEnd() {
     DND.active = false;
-    clearTimeout(DND.expandTimer);
+    clearTimeout(DND.expandTimer); DND.expandTimer = null;
     document.querySelectorAll(".px-drop,.px-ins-before,.px-ins-after")
       .forEach((el) => el.classList.remove("px-drop", "px-ins-before", "px-ins-after"));
   }
 
-  /** Dépôt sur un dossier (arbre, ligne de liste, fil d'Ariane). */
-  function dropOnFolder(target) {
-    let changed = moveFolders(DND.folders || new Set(), target);
-    if ((DND.items || new Set()).size) changed = moveItems(DND.items, target) || changed;
+  function dropIntoFolder(target) {
+    pushUndo();
+    let changed = moveFolders(DND.folders, target);
+    changed = moveItems(DND.items, target) || changed;
     onDragEnd();
-    if (changed) commit();
+    if (changed) commit(); else { S.undo.pop(); render(); }
   }
-
-  function dropOnRow(beforeId) {
-    const changed = moveItems(DND.items || new Set(), S.current, beforeId);
-    onDragEnd();
-    if (changed) commit();
-  }
-
-  function markDrop(el, on) { if (el) el.classList.toggle("px-drop", on); }
 
   function attachFolderDrop(el, fid) {
     el.addEventListener("dragover", (ev) => {
       if (!DND.active) return;
       ev.preventDefault();
       ev.dataTransfer.dropEffect = "move";
-      markDrop(el, true);
-      // Dépliage automatique au survol, comme dans l'Explorateur
+      el.classList.add("px-drop");
       if (!S.expanded.has(norm(fid)) && childFolders(fid).length && !DND.expandTimer) {
-        DND.expandTimer = setTimeout(() => {
+        DND.expandTimer = setTimeout(() => {   // dépliage auto au survol, comme l'Explorateur
           S.expanded.add(norm(fid)); DND.expandTimer = null; render();
         }, 700);
       }
     });
     el.addEventListener("dragleave", () => {
-      markDrop(el, false);
+      el.classList.remove("px-drop");
       clearTimeout(DND.expandTimer); DND.expandTimer = null;
     });
-    el.addEventListener("drop", (ev) => { ev.preventDefault(); ev.stopPropagation(); dropOnFolder(fid); });
+    el.addEventListener("drop", (ev) => { ev.preventDefault(); ev.stopPropagation(); dropIntoFolder(fid); });
   }
 
   // ─── Renommage en ligne ──────────────────────────────────────────────────
   function startRename(id) {
-    const row = document.querySelector(`[data-rid="${CSS.escape(id)}"] .px-title, [data-fid="${CSS.escape(id)}"] .px-node-label`);
-    if (!row) return;
+    const target = document.querySelector(
+      `[data-rid="${CSS.escape(id)}"] .px-title, [data-fid="${CSS.escape(id)}"] .px-node-label`);
+    if (!target) return;
     const folder = folderById(id);
     const current = folder ? folder.name : (S.items.find((i) => i.id === id) || {}).title || "";
     const input = document.createElement("input");
     input.className = "px-edit";
     input.value = current;
-    row.replaceWith(input);
-    input.focus();
-    input.select();
+    target.replaceWith(input);
+    input.focus(); input.select();
 
     let done = false;
     const finish = (save) => {
@@ -396,6 +427,7 @@
       done = true;
       const v = input.value.trim();
       if (save && v && v !== current) {
+        pushUndo();
         if (folder) folder.name = v;
         else { const it = S.items.find((i) => i.id === id); if (it) it.title = v; }
         commit();
@@ -410,7 +442,7 @@
   }
 
   // ─── Menu contextuel ─────────────────────────────────────────────────────
-  function closeMenu() { const m = document.getElementById("px-menu"); if (m) m.remove(); }
+  const closeMenu = () => { const m = document.getElementById("px-menu"); if (m) m.remove(); };
 
   function openMenu(x, y, id) {
     closeMenu();
@@ -419,12 +451,11 @@
     const items = selectedItemIds();
     const folders = selectedFolderIds();
     const nSel = items.size + folders.size;
-    const allDropped = items.size > 0 && [...items].every((i) => (S.items.find((x) => x.id === i) || {}).folder === DROPPED);
+    const allDropped = items.size > 0 &&
+      [...items].every((i) => (S.items.find((x) => x.id === i) || {}).folder === DROPPED);
 
     const menu = document.createElement("div");
-    menu.className = "px-menu";
-    menu.id = "px-menu";
-
+    menu.className = "px-menu"; menu.id = "px-menu";
     const add = (label, fn, opts = {}) => {
       const b = document.createElement("button");
       b.textContent = label;
@@ -436,22 +467,26 @@
     const sep = () => menu.appendChild(document.createElement("hr"));
 
     if (folders.size === 1 && items.size === 0) {
-      add("📂 Ouvrir", () => { S.current = [...folders][0]; S.expanded.add(norm([...folders][0])); render(); });
+      const fid = [...folders][0];
+      add("📂 Ouvrir", () => { S.current = fid; S.expanded.add(norm(fid)); S.selected.clear(); render(); });
     }
     add("✏️ Renommer  (F2)", () => startRename(id), { disabled: nSel !== 1 });
     sep();
     add("✂️ Couper  (Ctrl+X)", () => { S.clipboard = { items, folders }; render(); }, { disabled: nSel === 0 });
     add("📋 Coller ici  (Ctrl+V)", pasteHere, { disabled: !S.clipboard });
     sep();
-    add("📁 Nouveau chapitre ici", () => { newFolder(S.current); commit(); });
-    if (allDropped) add("↩️ Restaurer dans le pack", () => { if (setDropped(items, false)) commit(); });
-    else add("🗑 Écarter du pack  (Suppr)", () => { if (setDropped(items, true)) commit(); }, { disabled: items.size === 0 });
+    add("📁 Nouveau chapitre ici", () => createFolderHere());
+    if (allDropped) add("↩️ Restaurer dans le pack", () => { pushUndo(); if (setDropped(items, false)) commit(); else S.undo.pop(); });
+    else add("🗑 Écarter du pack  (Suppr)", () => { pushUndo(); if (setDropped(items, true)) commit(); else S.undo.pop(); },
+             { disabled: items.size === 0 });
     if (folders.size) {
       sep();
       add("❌ Supprimer le chapitre", () => {
-        folders.forEach(removeFolder); S.selected.clear(); commit();
+        pushUndo(); folders.forEach(removeFolder); S.selected.clear(); commit();
       }, { danger: true });
     }
+    sep();
+    add("↶ Annuler  (Ctrl+Z)", undo, { disabled: !S.undo.length });
 
     document.body.appendChild(menu);
     const r = menu.getBoundingClientRect();
@@ -461,10 +496,18 @@
 
   function pasteHere() {
     if (!S.clipboard) return;
+    pushUndo();
     let changed = moveFolders(S.clipboard.folders, S.current);
     changed = moveItems(S.clipboard.items, S.current) || changed;
     S.clipboard = null;
-    if (changed) commit(); else render();
+    if (changed) commit(); else { S.undo.pop(); render(); }
+  }
+
+  function createFolderHere() {
+    pushUndo();
+    const f = newFolder(S.current);
+    commit();
+    setTimeout(() => startRename(f.id), 30);   // prêt à être nommé tout de suite
   }
 
   // ─── Rendu ───────────────────────────────────────────────────────────────
@@ -473,7 +516,6 @@
     const order = packOrder();
     const nKept = S.items.filter((i) => i.folder !== DROPPED).length;
     const nDropped = S.items.length - nKept;
-
     root.innerHTML = "";
 
     // Barre d'outils
@@ -484,6 +526,7 @@
       <button class="px-btn" data-a="rename">✏️ Renommer</button>
       <button class="px-btn" data-a="drop">🗑 Écarter</button>
       <button class="px-btn" data-a="restore">↩️ Restaurer</button>
+      <button class="px-btn" data-a="undo" title="Annuler (Ctrl+Z)">↶</button>
       <span class="px-sep"></span>
       <select class="px-select" data-a="moveto"><option value="">Déplacer vers…</option></select>
       <span class="px-sep"></span>
@@ -491,11 +534,10 @@
       <button class="px-btn" data-a="split">🔀 Découper…</button>
       <button class="px-btn" data-a="flatten">Tout à la racine</button>
       <span class="px-spacer"></span>
-      <input class="px-input" data-a="filter" placeholder="🔎 Filtrer…" value="${S.filter.replace(/"/g, "&quot;")}">
-      <span class="px-count"><b>${nKept}</b> ${S.itemNoun}(s) · <b>${S.folders.length}</b> chapitre(s)${nDropped ? ` · ${nDropped} écarté(s)` : ""}</span>`;
+      <input class="px-input" data-a="filter" placeholder="🔎 Rechercher partout…" value="${escapeAttr(S.filter)}">
+      <span class="px-count"><b>${nKept}</b> ${escapeHtml(S.itemNoun)}(s) · <b>${S.folders.length}</b> chapitre(s)${nDropped ? ` · ${nDropped} écarté(s)` : ""}</span>`;
     root.appendChild(bar);
 
-    // Options du sélecteur « Déplacer vers » (toutes profondeurs)
     const sel = bar.querySelector('[data-a="moveto"]');
     const addOpt = (fid, depth) => {
       const o = document.createElement("option");
@@ -504,12 +546,9 @@
       sel.appendChild(o);
     };
     addOpt(ROOT, 0);
-    (function walk(pid, d) {
-      for (const f of childFolders(pid)) { addOpt(f.id, d); walk(f.id, d + 1); }
-    })(ROOT, 1);
+    (function walk(pid, d) { for (const f of childFolders(pid)) { addOpt(f.id, d); walk(f.id, d + 1); } })(ROOT, 1);
     addOpt(DROPPED, 0);
 
-    // Panneaux
     const panes = document.createElement("div");
     panes.className = "px-panes";
     panes.style.height = S.height + "px";
@@ -524,7 +563,7 @@
 
     const node = (fid, depth, label, icon) => {
       const el = document.createElement("div");
-      el.className = "px-node" + (norm(S.current) === norm(fid) ? " px-active" : "");
+      el.className = "px-node" + (!S.filter && norm(S.current) === norm(fid) ? " px-active" : "");
       el.style.paddingLeft = 6 + depth * 14 + "px";
       el.dataset.fid = fid === null ? ROOT : fid;
       const kids = childFolders(fid);
@@ -535,14 +574,17 @@
         `<span class="px-ico">${icon}</span>` +
         `<span class="px-node-label">${escapeHtml(label)}</span>` +
         `<span class="px-node-n">${n || ""}</span>`;
-
       el.querySelector(".px-caret").addEventListener("click", (ev) => {
         ev.stopPropagation();
         if (open) S.expanded.delete(norm(fid)); else S.expanded.add(norm(fid));
         render();
       });
-      el.addEventListener("click", () => { S.current = norm(fid); S.expanded.add(norm(fid)); S.selected.clear(); render(); });
-      el.addEventListener("contextmenu", (ev) => { ev.preventDefault(); openMenu(ev.clientX, ev.clientY, folderById(fid) ? fid : null); });
+      el.addEventListener("click", () => {
+        S.current = norm(fid); S.expanded.add(norm(fid)); S.selected.clear(); S.filter = ""; render();
+      });
+      el.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault(); openMenu(ev.clientX, ev.clientY, folderById(fid) ? fid : null);
+      });
       if (folderById(fid)) {
         el.draggable = true;
         el.addEventListener("dragstart", (ev) => onDragStart(ev, fid));
@@ -554,45 +596,43 @@
     };
 
     node(ROOT, 0, "Racine du pack", "📦");
-    if (nDropped) node(DROPPED, 0, "Écartés (hors pack)", "🗑");
+    node(DROPPED, 0, "Écartés (hors pack)", "🗑");   // toujours présent : cible de dépôt
 
     // ── Liste ──
     const list = document.createElement("div");
     list.className = "px-pane px-list";
     const lh = document.createElement("div");
     lh.className = "px-pane-head";
-    lh.appendChild(crumbs());
+    if (S.filter) {
+      lh.textContent = `Résultats pour « ${S.filter} » — glissez-les vers un chapitre de l'arbre`;
+    } else {
+      lh.appendChild(crumbs());
+    }
     list.appendChild(lh);
 
-    const rows = [];
-    for (const f of childFolders(S.current)) rows.push({ kind: "folder", obj: f });
-    let its = folderItems(S.current);
-    if (S.filter) its = its.filter((i) => i.title.toLowerCase().includes(S.filter));
-    for (const i of its) rows.push({ kind: "item", obj: i });
-
+    const rows = currentRows();
     if (!rows.length) {
       const e = document.createElement("div");
       e.className = "px-empty-msg";
-      e.textContent = S.filter ? "Aucun élément ne correspond au filtre." : "Dossier vide — glissez-y des histoires.";
+      e.textContent = S.filter ? "Aucun résultat." : "Dossier vide — glissez-y des histoires.";
       list.appendChild(e);
     }
 
     for (const r of rows) {
-      const el = document.createElement("div");
       const isFolder = r.kind === "folder";
       const id = r.obj.id;
+      const el = document.createElement("div");
       el.className = "px-row"
         + (S.selected.has(id) ? " px-sel" : "")
         + (S.clipboard && (S.clipboard.items.has(id) || S.clipboard.folders.has(id)) ? " px-cut" : "")
         + (!isFolder && r.obj.folder === DROPPED ? " px-dropped" : "");
       el.dataset.rid = id;
       el.draggable = true;
-
-      const pos = isFolder ? "" : (order.get(id) || "");
       el.innerHTML =
         `<span class="px-ico">${isFolder ? "📁" : "🎵"}</span>` +
-        `<span class="px-pos">${pos}</span>` +
+        `<span class="px-pos">${isFolder ? "" : (order.get(id) || "")}</span>` +
         `<span class="px-title">${escapeHtml(isFolder ? r.obj.name : r.obj.title)}</span>` +
+        (r.path ? `<span class="px-path">${escapeHtml(r.path)}</span>` : "") +
         `<span class="px-dur">${isFolder ? deepCount(id) + " élém." : fmtDur(r.obj.duration)}</span>`;
 
       el.addEventListener("click", (ev) => selectRow(id, ev));
@@ -605,10 +645,39 @@
       el.addEventListener("dragend", onDragEnd);
 
       if (isFolder) {
-        attachFolderDrop(el, id);
+        // Bords = réordonner entre frères ; centre = déposer dedans.
+        el.addEventListener("dragover", (ev) => {
+          if (!DND.active) return;
+          ev.preventDefault();
+          const rect = el.getBoundingClientRect();
+          const ratio = (ev.clientY - rect.top) / rect.height;
+          el.classList.toggle("px-ins-before", ratio < 0.25);
+          el.classList.toggle("px-ins-after", ratio > 0.75);
+          el.classList.toggle("px-drop", ratio >= 0.25 && ratio <= 0.75);
+        });
+        el.addEventListener("dragleave", () =>
+          el.classList.remove("px-drop", "px-ins-before", "px-ins-after"));
+        el.addEventListener("drop", (ev) => {
+          ev.preventDefault(); ev.stopPropagation();
+          const rect = el.getBoundingClientRect();
+          const ratio = (ev.clientY - rect.top) / rect.height;
+          if (ratio >= 0.25 && ratio <= 0.75) { dropIntoFolder(id); return; }
+          // réordonnancement entre chapitres frères
+          pushUndo();
+          let before = id;
+          if (ratio > 0.75) {
+            const sibs = childFolders(folderById(id).parent).filter((f) => !DND.folders.has(f.id));
+            const k = sibs.findIndex((f) => f.id === id);
+            before = (k >= 0 && k + 1 < sibs.length) ? sibs[k + 1].id : null;
+          }
+          const changed = before ? reorderFolders(DND.folders, before)
+                                 : moveFolders(DND.folders, folderById(id).parent || ROOT);
+          onDragEnd();
+          if (changed) commit(); else { S.undo.pop(); render(); }
+        });
       } else {
         el.addEventListener("dragover", (ev) => {
-          if (!DND.active || !(DND.items || new Set()).size) return;
+          if (!DND.active || !DND.items.size || S.filter) return;
           ev.preventDefault();
           const rect = el.getBoundingClientRect();
           const after = ev.clientY > rect.top + rect.height / 2;
@@ -617,21 +686,26 @@
         });
         el.addEventListener("dragleave", () => el.classList.remove("px-ins-before", "px-ins-after"));
         el.addEventListener("drop", (ev) => {
+          if (S.filter) return;   // ordre ambigu en mode recherche
           ev.preventDefault(); ev.stopPropagation();
           const rect = el.getBoundingClientRect();
           const after = ev.clientY > rect.top + rect.height / 2;
+          let before = id;
           if (after) {
             const sibs = folderItems(S.current).filter((x) => !DND.items.has(x.id));
             const k = sibs.findIndex((x) => x.id === id);
-            dropOnRow(k >= 0 && k + 1 < sibs.length ? sibs[k + 1].id : null);
-          } else dropOnRow(id);
+            before = (k >= 0 && k + 1 < sibs.length) ? sibs[k + 1].id : null;
+          }
+          pushUndo();
+          const changed = moveItems(DND.items, S.current, before);
+          onDragEnd();
+          if (changed) commit(); else { S.undo.pop(); render(); }
         });
       }
       list.appendChild(el);
     }
 
-    // Déposer dans le vide = déposer dans le dossier courant
-    attachFolderDrop(list, S.current);
+    if (!S.filter) attachFolderDrop(list, S.current);   // déposer dans le vide
 
     panes.appendChild(tree);
     panes.appendChild(list);
@@ -639,8 +713,8 @@
 
     const hint = document.createElement("div");
     hint.className = "px-hint";
-    hint.textContent = "Glissez pour déplacer ou réordonner · Ctrl/Maj + clic pour sélectionner plusieurs · "
-      + "clic droit pour le menu · F2 renommer · Suppr écarter · double-clic ouvre un chapitre";
+    hint.textContent = "Glisser pour déplacer ou réordonner (bords d'un chapitre = le classer entre deux) · "
+      + "Ctrl/Maj + clic = sélection multiple · clic droit = menu · F2 renommer · Suppr écarter · Ctrl+Z annuler";
     root.appendChild(hint);
 
     bindToolbar(bar);
@@ -650,9 +724,9 @@
   function crumbs() {
     const wrap = document.createElement("div");
     wrap.className = "px-crumbs";
-    const chain = [{ id: ROOT, name: "Racine du pack" }].concat(
-      S.current === DROPPED ? [{ id: DROPPED, name: "Écartés" }] : ancestors(S.current)
-    );
+    const chain = S.current === DROPPED
+      ? [{ id: DROPPED, name: "Écartés" }]
+      : [{ id: ROOT, name: "Racine du pack" }].concat(ancestors(S.current));
     chain.forEach((c, k) => {
       if (k) {
         const s = document.createElement("span");
@@ -663,7 +737,7 @@
       b.className = "px-crumb";
       b.textContent = c.name;
       b.addEventListener("click", () => { S.current = norm(c.id); S.selected.clear(); render(); });
-      attachFolderDrop(b, c.id);   // remonter d'un niveau par glisser-déposer
+      attachFolderDrop(b, c.id);      // remonter d'un niveau au glisser-déposer
       wrap.appendChild(b);
     });
     return wrap;
@@ -675,55 +749,61 @@
     bar.querySelector('[data-a="rename"]').disabled = nSel !== 1;
     bar.querySelector('[data-a="drop"]').disabled = items.size === 0;
     bar.querySelector('[data-a="restore"]').disabled = items.size === 0;
+    bar.querySelector('[data-a="undo"]').disabled = !S.undo.length;
 
-    bar.querySelector('[data-a="newfolder"]').onclick = () => { newFolder(S.current); commit(); };
+    bar.querySelector('[data-a="newfolder"]').onclick = createFolderHere;
     bar.querySelector('[data-a="rename"]').onclick = () => { if (nSel === 1) startRename([...S.selected][0]); };
-    bar.querySelector('[data-a="drop"]').onclick = () => { if (setDropped(items, true)) commit(); };
-    bar.querySelector('[data-a="restore"]').onclick = () => { if (setDropped(items, false)) commit(); };
+    bar.querySelector('[data-a="drop"]').onclick = () => { pushUndo(); if (setDropped(items, true)) commit(); else S.undo.pop(); };
+    bar.querySelector('[data-a="restore"]').onclick = () => { pushUndo(); if (setDropped(items, false)) commit(); else S.undo.pop(); };
+    bar.querySelector('[data-a="undo"]').onclick = undo;
+
     bar.querySelector('[data-a="sortaz"]').onclick = () => {
-      const inFolder = folderItems(S.current).slice().sort((a, b) => a.title.localeCompare(b.title, "fr"));
-      moveItems(new Set(inFolder.map((i) => i.id)), S.current);
-      // réinsère dans l'ordre trié
-      const ids = new Set(inFolder.map((i) => i.id));
+      pushUndo();
+      const sorted = folderItems(S.current).slice()
+        .sort((a, b) => a.title.localeCompare(b.title, "fr", { numeric: true }));
+      const ids = new Set(sorted.map((i) => i.id));
       const rest = S.items.filter((i) => !ids.has(i.id));
       let at = rest.length;
       for (let k = rest.length - 1; k >= 0; k--) {
         if (norm(rest[k].folder) === norm(S.current)) { at = k + 1; break; }
       }
-      S.items = rest.slice(0, at).concat(inFolder, rest.slice(at));
+      S.items = rest.slice(0, at).concat(sorted, rest.slice(at));
       commit();
     };
     bar.querySelector('[data-a="flatten"]').onclick = () => {
       if (!confirm("Supprimer tous les chapitres et remettre les histoires à la racine ?")) return;
+      pushUndo();
       S.items.forEach((i) => { if (i.folder !== DROPPED) i.folder = null; });
       S.folders = [];
       S.current = ROOT;
       commit();
     };
     bar.querySelector('[data-a="split"]').onclick = () => {
-      const raw = prompt("Découper les histoires de la racine en chapitres de combien d'épisodes ?", "10");
-      const n = parseInt(raw, 10);
+      const n = parseInt(prompt("Découper le contenu de ce dossier en chapitres de combien d'épisodes ?", "10"), 10);
       if (!n || n < 1) return;
-      const kept = folderItems(ROOT);
-      if (!kept.length) { alert("Aucune histoire à la racine à découper."); return; }
-      for (let start = 0; start < kept.length; start += n) {
-        const f = newFolder(ROOT);
+      const here = folderItems(S.current);
+      if (!here.length) { alert("Aucune histoire à découper dans ce dossier."); return; }
+      pushUndo();
+      const parent = S.current;
+      for (let start = 0; start < here.length; start += n) {
+        const f = newFolder(parent);
         f.name = "Chapitre " + (Math.floor(start / n) + 1);
-        moveItems(new Set(kept.slice(start, start + n).map((i) => i.id)), f.id);
+        moveItems(new Set(here.slice(start, start + n).map((i) => i.id)), f.id);
       }
       commit();
     };
     bar.querySelector('[data-a="moveto"]').onchange = (ev) => {
       const t = ev.target.value;
       if (!t) return;
+      pushUndo();
       let changed = moveFolders(selectedFolderIds(), t);
       changed = moveItems(selectedItemIds(), t) || changed;
-      if (changed) commit(); else render();
+      if (changed) commit(); else { S.undo.pop(); render(); }
     };
     const f = bar.querySelector('[data-a="filter"]');
     f.oninput = () => {
-      S.filter = f.value.trim().toLowerCase();
       const pos = f.selectionStart;
+      S.filter = f.value.trim().toLowerCase();
       render();
       const nf = document.querySelector('[data-a="filter"]');
       if (nf) { nf.focus(); nf.setSelectionRange(pos, pos); }
@@ -732,6 +812,7 @@
 
   const escapeHtml = (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const escapeAttr = escapeHtml;
 
   function fmtDur(sec) {
     if (!sec) return "";
@@ -742,15 +823,17 @@
   // ─── Clavier ─────────────────────────────────────────────────────────────
   document.addEventListener("keydown", (ev) => {
     if (ev.target && ev.target.tagName === "INPUT") return;
+    const ctrl = ev.ctrlKey || ev.metaKey;
     if (ev.key === "F2" && S.selected.size === 1) { ev.preventDefault(); startRename([...S.selected][0]); }
-    else if (ev.key === "Delete") { ev.preventDefault(); if (setDropped(selectedItemIds(), true)) commit(); }
-    else if ((ev.ctrlKey || ev.metaKey) && ev.key === "a") {
-      ev.preventDefault();
-      visibleRows().forEach((r) => S.selected.add(r.id));
-      render();
-    } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "x") {
+    else if (ev.key === "Delete") {
+      ev.preventDefault(); pushUndo();
+      if (setDropped(selectedItemIds(), true)) commit(); else S.undo.pop();
+    } else if (ctrl && ev.key.toLowerCase() === "z") { ev.preventDefault(); undo(); }
+    else if (ctrl && ev.key.toLowerCase() === "a") {
+      ev.preventDefault(); currentRows().forEach((r) => S.selected.add(r.obj.id)); render(); sync();
+    } else if (ctrl && ev.key.toLowerCase() === "x") {
       S.clipboard = { items: selectedItemIds(), folders: selectedFolderIds() }; render();
-    } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "v") { pasteHere(); }
+    } else if (ctrl && ev.key.toLowerCase() === "v") { pasteHere(); }
     else if (ev.key === "Escape") { S.selected.clear(); S.clipboard = null; closeMenu(); render(); }
   });
   document.addEventListener("click", closeMenu);
@@ -763,19 +846,22 @@
     S.height = a.height || 540;
     S.itemNoun = a.itemNoun || "histoire";
 
-    // On ne ré-initialise que si la source a changé : sinon un simple rerun
+    // Ré-initialisation seulement si la source a changé : sinon un simple rerun
     // Streamlit écraserait le travail en cours de l'utilisateur.
     if (a.signature !== S.sig) {
       S.sig = a.signature;
       S.folders = (a.folders || []).map((f) => ({ id: f.id, name: f.name, parent: f.parent || null }));
       S.items = (a.items || []).map((i) => ({
-        id: i.id, title: i.title, folder: i.folder === undefined ? null : i.folder, duration: i.duration,
+        id: i.id, title: i.title,
+        folder: i.folder === undefined ? null : i.folder,
+        duration: i.duration,
       }));
       S.selected.clear();
       S.clipboard = null;
+      S.undo = [];
+      S.filter = "";
       S.current = ROOT;
       S.expanded = new Set([ROOT]);
-      S.folders.forEach((f) => { if (!f.parent) S.expanded.add(ROOT); });
     }
     render();
   });
