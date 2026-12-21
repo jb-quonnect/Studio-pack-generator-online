@@ -826,6 +826,7 @@ def render_rss_input():
             autosplit=[("📅 Par saison", "season", "Saison"),
                        ("🗓 Par année", "year", "")],
             item_noun="épisode",
+            default_image_url=feed.image_url,
         )
 
         # Pack settings
@@ -874,7 +875,8 @@ def _rss_org_items(feed: RssFeed) -> list:
             title=ep.title,
             duration=ep.duration or None,
             payload=ep,
-            meta={"season": ep.season, "year": year, "number": ep.episode_number},
+            meta={"season": ep.season, "year": year, "number": ep.episode_number,
+                  "image_url": ep.image_url},
         ))
     return items
 
@@ -1163,14 +1165,14 @@ def generate_pack_from_rss(feed: RssFeed, state: OrgState):
             path=ep.audio_path,
             is_folder=False,
             audio_file=ep.audio_path,
-            item_image=ep.image_path
+            item_image=ep.image_path or feed_image_path   # repli : pochette du podcast
         )
 
     def make_folder_node(folder, hint_items):
-        """Nœud chapitre : illustré par la 1re image d'épisode disponible, sinon le podcast."""
-        image = next(
+        """Nœud chapitre : illustré par la pochette du podcast, sinon par la 1re image d'épisode."""
+        image = feed_image_path or next(
             (i.payload.image_path for i in hint_items if getattr(i.payload, 'image_path', None)),
-            feed_image_path,
+            None,
         )
         path = os.path.join(input_folder, clean_name(folder.name))
         ensure_dir(path)

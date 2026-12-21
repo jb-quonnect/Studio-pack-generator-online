@@ -58,6 +58,23 @@ def _thumb(path: str, mtime: float) -> Optional[str]:
         return None
 
 
+@st.cache_data(max_entries=50, show_spinner=False, ttl=3600)
+def _remote_thumb(url: str) -> Optional[str]:
+    """Comme `_thumb`, pour une image distante (pochette d'un podcast)."""
+    try:
+        import requests
+        resp = requests.get(url, timeout=15)
+        resp.raise_for_status()
+        with Image.open(io.BytesIO(resp.content)) as im:
+            im = im.convert("RGB")
+            im.thumbnail((64, 48))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=70)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return None
+
+
 def image_of(meta: Dict[str, Any], assets_dir: Optional[str]) -> Optional[str]:
     """Image actuelle d'un élément : choisie dans l'atelier, sinon celle du pack généré."""
     path = meta.get('image_path')
@@ -70,7 +87,8 @@ def image_of(meta: Dict[str, Any], assets_dir: Optional[str]) -> Optional[str]:
     return None
 
 
-def thumbnails(state: OrgState, assets_dir: Optional[str]) -> Dict[str, str]:
+def thumbnails(state: OrgState, assets_dir: Optional[str],
+               default_image_url: Optional[str] = None) -> Dict[str, str]:
     out = {}
     for obj in [*state.items, *state.folders]:
         path = image_of(obj.meta, assets_dir)
@@ -78,6 +96,15 @@ def thumbnails(state: OrgState, assets_dir: Optional[str]) -> Dict[str, str]:
             data = _thumb(path, os.path.getmtime(path))
             if data:
                 out[obj.id] = data
+    if default_image_url:
+        # Les chapitres sans image choisie prennent la pochette du podcast. Une seule
+        # image à récupérer : les miniatures des épisodes ne sont pas téléchargées ici.
+        cover = None
+        for folder in state.folders:
+            if folder.id not in out:
+                cover = cover or _remote_thumb(default_image_url)
+                if cover:
+                    out[folder.id] = cover
     return out
 
 
@@ -91,6 +118,7 @@ def render_workspace(
     autosplit: Optional[List[Tuple[str, str, str]]] = None,
     item_noun: str = "histoire",
     assets_dir: Optional[str] = None,
+    default_image_url: Optional[str] = None,
 ) -> OrgState:
     """
     Affiche l'explorateur et le panneau de l'élément sélectionné.
@@ -100,9 +128,11 @@ def render_workspace(
         pack_title: titre du pack, pour le panneau d'accueil.
         assets_dir: dossier des assets d'un pack déjà généré (onglet « Modifier »),
             pour afficher ses images d'origine.
+        default_image_url: pochette de la source (podcast), image par défaut de l'accueil,
+            des chapitres et des éléments qui n'ont pas d'image propre.
     """
     current = get_state(ns)
-    thumbs = thumbnails(current, assets_dir) if current else {}
+    thumbs = thumbnails(current, assets_dir, default_image_url) if current else {}
 
     col_tree, col_panel = st.columns([3, 2], gap="medium")
     with col_tree:
@@ -110,12 +140,12 @@ def render_workspace(
                                  item_noun=item_noun, thumbs=thumbs)
     with col_panel:
         with st.container(border=True):
-            _render_panel(ns, state, pack_title, item_noun, assets_dir)
+            _render_panel(ns, state, pack_title, item_noun, assets_dir, default_image_url)
     return state
 
 
 def _render_panel(ns: str, state: OrgState, pack_title: str, item_noun: str,
-                  assets_dir: Optional[str]) -> None:
+                  assets_dir: Optional[str], default_image_url: Optional[str] = None) -> None:
     selected = [o for o in [*state.items, *state.folders] if o.id in state.selected]
     if len(selected) > 1:
         st.markdown(f"#### {len(selected)} éléments sélectionnés")
@@ -139,7 +169,7 @@ def _render_panel(ns: str, state: OrgState, pack_title: str, item_noun: str,
         st.caption(f"« {pack_title} » : image et voix affichées à l'ouverture du pack. "
                    "Sélectionnez un chapitre ou une histoire pour le régler.")
 
-    _render_image(ns, key, title, meta, assets_dir)
+    _render_image(ns, key, title, meta, assets_dir, default_image_url)
     _render_voice(ns, key, title, meta)
 
 
@@ -166,15 +196,20 @@ def _render_title(ns: str, state: OrgState, obj: Any, title: str, is_item: bool)
 
 
 def _render_image(ns: str, key: str, title: str, meta: Dict[str, Any],
-                  assets_dir: Optional[str]) -> None:
+                  assets_dir: Optional[str], default_image_url: Optional[str] = None) -> None:
     st.markdown("**Image**")
     editing_key = f"ws_{ns}_img_editing"
     current = image_of(meta, assets_dir)
 
     col_img, col_btn = st.columns([3, 2])
     with col_img:
+        remote = meta.get('image_url') or default_image_url
         if current:
             st.image(current, width=200)
+        elif remote:
+            st.image(remote, width=200,
+                     caption="Image d'origine" if meta.get('image_url') and meta['image_url'] != default_image_url
+                     else "Pochette du podcast")
         else:
             st.image(render_text_image(title), width=200,
                      caption="Automatique : image du fichier s'il en a une, sinon le titre")
