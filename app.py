@@ -38,12 +38,9 @@ def _raise_streamlit_static_limit(limit: int = 4 * 1024 * 1024 * 1024):
 _raise_streamlit_static_limit()
 import os
 import tempfile
-import shutil
 import logging
 import time
-import zipfile
 import subprocess
-from pathlib import Path
 
 # Configuration logging
 logging.basicConfig(
@@ -55,16 +52,12 @@ logger = logging.getLogger(__name__)
 # Import des modules
 from modules.session_manager import get_session_manager, reset_session_manager
 from modules.audio_processor import is_ffmpeg_available
-from modules.utils import is_audio_file, is_image_file, ensure_dir, clean_name
-from modules.tts_engine import get_tts_engine, PIPER_FRENCH_MODELS
+from modules.utils import ensure_dir, clean_name
+from modules.tts_engine import get_tts_engine
 from modules.pack_builder import PackBuilder, BuildOptions, parse_folder_to_tree, TreeNode
-from ui.organizer import (
-    OrgItem, OrgFolder, OrgState, ROOT, build_children,
-    init_state as org_init, get_state as org_get, reset_state as org_reset,
-    render_organizer,
-)
-from modules.zip_handler import extract_zip, is_studio_pack, extract_pack_to_folder, get_zip_info
-from modules.rss_handler import parse_rss_feed, RssFeed, RssEpisode, download_episode_audio
+from ui.organizer import OrgItem, OrgFolder, OrgState, ROOT, build_children, init_state as org_init, reset_state as org_reset, render_organizer
+from modules.zip_handler import extract_zip, get_zip_info
+from modules.rss_handler import parse_rss_feed, RssFeed, download_episode_audio
 from modules.story_generator import load_story_pack
 from modules.lunii_converter import LuniiPackConverter, is_lunii_pack, validate_studio_pack
 
@@ -314,7 +307,6 @@ def init_session_state():
     """Initialise l'état de session Streamlit."""
     if 'initialized' not in st.session_state:
         st.session_state.initialized = True
-        st.session_state.mode = 'basic'
         st.session_state.input_type = 'files'
         st.session_state.pack_title = "Mon Pack"
         st.session_state.pack_description = ""
@@ -324,14 +316,6 @@ def init_session_state():
         st.session_state.output_zip_data = None  # Store ZIP binary for persistence
         st.session_state.output_pack_filename = None  # Store filename
         
-        # Options de traitement
-        st.session_state.normalize_audio = True
-        st.session_state.add_delay = False
-        st.session_state.night_mode = False
-        
-        # TTS settings
-        st.session_state.tts_model = "fr_FR-siwis-medium"
-        
         # RSS settings
         st.session_state.rss_episodes_per_part = 10
         st.session_state.rss_feed = None
@@ -340,7 +324,6 @@ def init_session_state():
         st.session_state.tree_nodes = []
         
         # Lunii settings
-        st.session_state.lunii_version = "V2"
         st.session_state.lunii_zip_data = None
         st.session_state.lunii_zip_filename = None
         st.session_state.lunii_conversion_complete = False
@@ -359,35 +342,11 @@ def render_header():
                 unsafe_allow_html=True)
 
 
-def render_mode_selector():
-    """Affiche le sélecteur de mode dans la sidebar."""
-    st.sidebar.markdown("## ⚙️ Mode")
-    mode = st.sidebar.radio(
-        "Choisissez votre mode:",
-        options=['basic', 'expert'],
-        format_func=lambda x: "🎯 Basique" if x == 'basic' else "🔧 Expert",
-        key='mode',
-        horizontal=True
-    )
-    
-    if mode == 'basic':
-        st.sidebar.info("Mode simplifié avec les options par défaut.")
-    else:
-        st.sidebar.info("Accès à toutes les options avancées.")
-    
-    return mode
+def render_options():
+    """Options de génération, dans la barre latérale du parcours « Créer un pack »."""
+    st.sidebar.markdown("## ⚙️ Options")
 
-
-def render_expert_options():
-    """Affiche les options avancées (mode expert)."""
-    if st.session_state.mode != 'expert':
-        return
-    
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("## 🔧 Options avancées")
-    
-    # Audio options
-    with st.sidebar.expander("🎵 Audio", expanded=True):
+    with st.sidebar.expander("🎵 Audio", expanded=False):
         st.checkbox(
             "Normaliser le volume",
             value=True,
@@ -400,18 +359,16 @@ def render_expert_options():
             key='add_delay',
             help="Ajoute 1 seconde de silence au début et à la fin"
         )
-    
-    # Navigation options
-    with st.sidebar.expander("🧭 Navigation", expanded=True):
+
+    with st.sidebar.expander("🧭 Navigation", expanded=False):
         st.checkbox(
             "Mode Nuit",
             value=False,
             key='night_mode',
             help="Active les transitions entre histoires"
         )
-    
-    # TTS options
-    with st.sidebar.expander("🗣️ Synthèse vocale", expanded=True):
+
+    with st.sidebar.expander("🗣️ Synthèse vocale", expanded=False):
         tts_models = [
             ("fr_FR-siwis-medium", "Siwis Medium (Femme) ⭐"),
             ("fr_FR-siwis-low", "Siwis Low (Femme, léger)"),
@@ -425,59 +382,22 @@ def render_expert_options():
             format_func=lambda x: next((m[1] for m in tts_models if m[0] == x), x),
             key='tts_model'
         )
-        
-        # Check TTS availability
-        tts = get_tts_engine()
-        status = tts.get_engine_status()
-        
+
+        status = get_tts_engine().get_engine_status()
         if status['piper']:
             st.success("✅ Piper TTS disponible")
         elif status['gtts']:
             st.warning("⚠️ Utilisation de gTTS (fallback)")
         else:
             st.error("❌ Aucun moteur TTS disponible")
-            
-    # Debug Section
-    with st.sidebar.expander("🛠️ Diagnostic", expanded=False):
-        if st.button("Lancer le diagnostic"):
-            health = check_system_health()
-            
-            st.write("FFmpeg:", "✅" if health["ffmpeg"] else "❌")
-            st.write("Piper Module:", "✅" if health["piper_module"] else "❌")
-            st.write("Piper Bin:", "✅" if health["piper_bin"] else "❌")
-            st.write("Espeak-ng:", "✅" if health["espeak"] else "❌")
-            st.write("Écriture:", "✅" if health["write_access"] else "❌")
-            
-            if not health["piper_module"] and not health["piper_bin"]:
-                st.warning("Piper n'est pas détecté. Le système utilisera gTTS si internet est disponible.")
-
-            st.markdown("---")
-            st.caption(f"OS: {health['details'].get('distro', 'N/A')}")
-            with st.expander("Voir Message Erreur FFmpeg"):
-                st.code(health['details'].get('ffmpeg_error', 'Pas d\'erreur'))
-
-    # Lunii options (always visible if expert mode)
-    with st.sidebar.expander("🎧 Lunii", expanded=False):
-        lunii_versions = [
-            ("V2", "V2 — XXTEA (compatible tous appareils)"),
-            ("V3", "V3 — AES-CBC (appareils récents)"),
-        ]
-        st.selectbox(
-            "Version de chiffrement",
-            options=[v[0] for v in lunii_versions],
-            format_func=lambda x: next((v[1] for v in lunii_versions if v[0] == x), x),
-            key='lunii_version',
-            help="V2 est compatible avec la majorité des appareils Lunii. V3 nécessite des clés spécifiques."
-        )
 
 
 def render_input_tabs():
     """Affiche les onglets de sélection du type d'entrée."""
-    tab_rss, tab_files, tab_zip, tab_extract = st.tabs([
+    tab_rss, tab_files, tab_zip = st.tabs([
         "📡 Flux RSS",
-        "📁 Fichiers", 
-        "📦 Import ZIP", 
-        "🔄 Extraction"
+        "📁 Fichiers",
+        "📦 Import ZIP",
     ])
     
     with tab_rss:
@@ -488,9 +408,21 @@ def render_input_tabs():
     
     with tab_zip:
         render_zip_upload()
-    
-    with tab_extract:
-        render_extract_mode()
+
+
+@st.cache_resource
+def log_system_health():
+    """Écrit l'état des outils système dans les journaux du serveur, une fois par processus."""
+    health = check_system_health()
+    logger.info(
+        "System health: ffmpeg=%s piper_module=%s piper_bin=%s espeak=%s write=%s distro=%s",
+        health["ffmpeg"], health["piper_module"], health["piper_bin"],
+        health["espeak"], health["write_access"], health["details"].get("distro", "N/A"),
+    )
+    for k, v in health["details"].items():
+        if k.endswith("_error"):
+            logger.warning("System health %s: %s", k, v)
+    return True
 
 
 def check_system_health():
@@ -554,27 +486,6 @@ def check_system_health():
         health["details"]["write_error"] = str(e)
         
     return health
-
-
-def render_generation_result():
-    """Affiche le résultat de génération s'il existe."""
-    if st.session_state.get('generation_complete') and st.session_state.get('output_zip_data'):
-        st.markdown("---")
-        st.markdown("### ✅ Pack généré")
-        
-        col1, col2 = st.columns([2, 1])
-        
-        with col1:
-            st.success(f"Pack prêt: **{st.session_state.output_pack_filename}**")
-        
-        with col2:
-            serve_download_link(
-                "📥 Télécharger",
-                st.session_state.output_pack_filename,
-                st.session_state.output_zip_data,
-            )
-
-        st.info("💡 Allez dans l'onglet 'Aperçu' pour tester la navigation avant de télécharger.")
 
 
 def render_file_upload():
@@ -968,60 +879,6 @@ def _rss_org_items(feed: RssFeed) -> list:
             meta={"season": ep.season, "year": year, "number": ep.episode_number},
         ))
     return items
-
-
-def render_extract_mode():
-    """Affiche l'interface du mode extraction."""
-    st.markdown("### 🔄 Extraction de Pack")
-    st.markdown("Extrayez un pack existant vers une structure de dossiers éditable.")
-    
-    uploaded_pack = st.file_uploader(
-        "Glissez un fichier pack (.zip)",
-        type=['zip'],
-        key='extract_zip'
-    )
-    
-    if uploaded_pack:
-        session = get_session_manager()
-        temp_zip = os.path.join(session.session.temp_dir, uploaded_pack.name)
-        
-        with open(temp_zip, 'wb') as f:
-            f.write(uploaded_pack.getbuffer())
-        
-        # Check if it's a valid pack
-        if is_studio_pack(temp_zip):
-            st.success("✅ Pack Studio valide détecté")
-            
-            info = get_zip_info(temp_zip)
-            if info and info.get('pack_title'):
-                st.info(f"📦 Titre du pack: {info['pack_title']}")
-            
-            if st.button("📂 Extraire vers dossier", type="primary", use_container_width=True):
-                extract_output = os.path.join(session.session.temp_dir, "extracted")
-                
-                with st.spinner("Extraction en cours..."):
-                    if extract_pack_to_folder(temp_zip, extract_output):
-                        st.success("✅ Pack extrait avec succès!")
-                        
-                        # Create ZIP of extracted folder for download
-                        extracted_zip = os.path.join(session.session.temp_dir, "extracted_folder.zip")
-                        shutil.make_archive(
-                            extracted_zip.replace('.zip', ''),
-                            'zip',
-                            extract_output
-                        )
-                        
-                        with open(extracted_zip, 'rb') as f:
-                            extracted_bytes = f.read()
-                        serve_download_link(
-                            "📥 Télécharger le dossier extrait",
-                            f"{info.get('pack_title', 'pack')}_extracted.zip",
-                            extracted_bytes,
-                        )
-                    else:
-                        st.error("❌ Erreur lors de l'extraction")
-        else:
-            st.warning("⚠️ Ce fichier ne semble pas être un pack Studio valide.")
 
 
 def render_pack_settings(key_prefix: str = "files"):
@@ -1429,46 +1286,10 @@ def render_lunii_conversion():
     sur votre boîte à histoires.
     """)
     
-    # Lunii version selector (inline)
-    col_ver, col_info = st.columns([1, 2])
-    with col_ver:
-        version = st.selectbox(
-            "Version Lunii",
-            ["V2", "V3"],
-            index=0 if st.session_state.get('lunii_version', 'V2') == 'V2' else 1,
-            key="lunii_version_selector",
-            help="V2 (XXTEA) est compatible avec la majorité des appareils"
-        )
-    with col_info:
-        if version == "V2":
-            st.info("🔐 Chiffrement **XXTEA** — Compatible tous appareils Lunii")
-        else:
-            st.warning("🔐 Chiffrement **AES-CBC** — Appareils V3 uniquement. Nécessite les clés de l'appareil.")
-    
-    # V3 key inputs (only if V3 selected)
-    aes_key = None
-    aes_iv = None
-    if version == "V3":
-        with st.expander("🔑 Clés de chiffrement V3", expanded=True):
-            st.caption("Entrez les clés hexadécimales de votre appareil (trouvées dans le fichier .md)")
-            key_hex = st.text_input("Clé AES (hex, 32 caractères)", key="aes_key_input")
-            iv_hex = st.text_input("IV AES (hex, 32 caractères)", key="aes_iv_input")
-            if key_hex and iv_hex:
-                try:
-                    aes_key = bytes.fromhex(key_hex.strip())
-                    aes_iv = bytes.fromhex(iv_hex.strip())
-                    if len(aes_key) != 16 or len(aes_iv) != 16:
-                        st.error("Les clés doivent faire exactement 16 octets (32 caractères hex)")
-                        aes_key = None
-                        aes_iv = None
-                except ValueError:
-                    st.error("Format hexadécimal invalide")
-    
+    st.caption("Le pack est produit au format V2. L'onglet « Ma Lunii » l'adapte au modèle de l'appareil au moment de l'installation.")
+
     st.markdown("---")
-    
-    # === Conversion Button ===
-    can_convert = version == "V2" or (aes_key is not None and aes_iv is not None)
-    
+
     if st.session_state.get('lunii_conversion_complete') and st.session_state.get('lunii_zip_data'):
         # Already converted — show results
         st.success(f"✅ Pack Lunii prêt: **{st.session_state.lunii_zip_filename}**")
@@ -1495,14 +1316,11 @@ def render_lunii_conversion():
                 st.session_state.lunii_zip_filename = None
                 st.rerun()
 
-    elif can_convert:
-        if st.button("🎧 Convertir pour Lunii", type="primary", use_container_width=True, key="convert_lunii"):
-            _run_lunii_conversion(version, aes_key, aes_iv)
-    else:
-        st.warning("⚠️ Entrez les clés AES de votre appareil V3 pour continuer")
+    elif st.button("🎧 Convertir pour Lunii", type="primary", use_container_width=True, key="convert_lunii"):
+        _run_lunii_conversion()
 
 
-def _run_lunii_conversion(version: str, aes_key=None, aes_iv=None):
+def _run_lunii_conversion():
     """Execute the Lunii conversion with progress tracking."""
     import tempfile
     
@@ -1520,12 +1338,7 @@ def _run_lunii_conversion(version: str, aes_key=None, aes_iv=None):
             tmp_path = tmp.name
         
         # Run conversion
-        converter = LuniiPackConverter(
-            zip_path=tmp_path,
-            version=version,
-            aes_key=aes_key,
-            aes_iv=aes_iv
-        )
+        converter = LuniiPackConverter(zip_path=tmp_path, version="V2")
         
         result_path = converter.convert(progress_callback=update_progress)
         
@@ -1672,7 +1485,8 @@ def render_legal_notice():
         Cet outil est réservé à un usage strictement personnel et privé.<br>
         L'utilisateur est seul responsable du respect des droits d'auteur 
         des fichiers qu'il traite avec cette application.<br>
-        Les fichiers uploadés sont automatiquement supprimés après la génération du pack.
+        Projet personnel et indépendant, non affilié à Lunii SAS.<br>
+        Les fichiers envoyés sont stockés temporairement sur le serveur le temps de fabriquer le pack.
     </div>
     """, unsafe_allow_html=True)
 
@@ -1836,6 +1650,7 @@ def main():
     """Point d'entrée principal de l'application."""
     # Initialisation
     init_session_state()
+    log_system_health()
 
     # Tracking Umami (analytics)
     inject_umami_analytics()
@@ -1856,8 +1671,7 @@ def main():
     elif view == 'create':
         render_top_nav('create')
         # Sidebar (options de génération) — pertinente uniquement pour la création
-        render_mode_selector()
-        render_expert_options()
+        render_options()
         render_create_flow()
     else:  # 'home'
         render_home_choice()

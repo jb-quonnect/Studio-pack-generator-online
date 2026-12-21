@@ -12,7 +12,7 @@ import subprocess
 import logging
 import hashlib
 from pathlib import Path
-from typing import Optional, List, Dict
+from typing import Optional, Dict
 from dataclasses import dataclass
 import requests
 
@@ -133,10 +133,6 @@ class TTSEngine:
             pass
         
         return False
-    
-    def get_available_models(self) -> Dict[str, Dict]:
-        """Get list of available Piper models."""
-        return PIPER_FRENCH_MODELS
     
     def is_model_downloaded(self, model_name: str) -> bool:
         """Check if a model is already downloaded."""

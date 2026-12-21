@@ -14,11 +14,10 @@ Based on internal specifications:
 import requests
 import logging
 import time
-from typing import List, Optional, Dict, Any, Tuple
-from urllib.parse import quote
+from typing import List, Optional, Dict
 
 # Import data structures from rss_handler to ensure compatibility
-from .rss_handler import RssFeed, RssEpisode, parse_duration
+from .rss_handler import RssFeed, RssEpisode
 
 logger = logging.getLogger(__name__)
 

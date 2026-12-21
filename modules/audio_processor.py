@@ -7,11 +7,9 @@ Target format: MP3, 44100Hz, Mono with dynamic audio normalization.
 
 import os
 import subprocess
-import shutil
 import logging
 from pathlib import Path
-from typing import Optional, Tuple
-from dataclasses import dataclass
+from typing import Optional
 
 from .utils import compute_sha1, ensure_dir
 
@@ -26,17 +24,6 @@ SUPPORTED_AUDIO_FORMATS = {'.mp3', '.ogg', '.opus', '.wav', '.m4a', '.flac'}
 TARGET_SAMPLE_RATE = 44100
 TARGET_CHANNELS = 1  # Mono
 TARGET_FORMAT = 'mp3'
-
-
-@dataclass
-class AudioInfo:
-    """Information about an audio file."""
-    duration: float = 0.0
-    sample_rate: int = 0
-    channels: int = 0
-    codec: str = ""
-    bitrate: int = 0
-    max_volume_db: float = 0.0
 
 
 def is_ffmpeg_available() -> bool:
@@ -57,60 +44,6 @@ def is_ffmpeg_available() -> bool:
         return result.returncode == 0
     except (subprocess.SubprocessError, FileNotFoundError):
         return False
-
-
-def get_audio_info(file_path: str) -> Optional[AudioInfo]:
-    """
-    Get information about an audio file using FFprobe.
-    
-    Args:
-        file_path: Path to audio file
-        
-    Returns:
-        AudioInfo object or None if failed
-    """
-    try:
-        # Get duration and format info
-        result = subprocess.run([
-            'ffprobe',
-            '-v', 'error',
-            '-show_entries', 'format=duration:stream=sample_rate,channels,codec_name,bit_rate',
-            '-of', 'csv=p=0',
-            file_path
-        ], capture_output=True, encoding='utf-8', errors='replace', timeout=30)
-        
-        if result.returncode != 0:
-            logger.error(f"FFprobe failed for {file_path}: {result.stderr}")
-            return None
-        
-        # Parse output (format may vary)
-        lines = result.stdout.strip().split('\n')
-        info = AudioInfo()
-        
-        for line in lines:
-            parts = line.split(',')
-            for part in parts:
-                try:
-                    val = float(part)
-                    if val > 1000:  # Likely sample rate or bitrate
-                        if val > 10000:
-                            info.sample_rate = int(val)
-                        else:
-                            info.bitrate = int(val)
-                    elif val < 100:  # Likely duration or channels
-                        if val < 10:
-                            info.channels = int(val)
-                        else:
-                            info.duration = val
-                except ValueError:
-                    if part:
-                        info.codec = part
-        
-        return info
-        
-    except subprocess.SubprocessError as e:
-        logger.error(f"Failed to get audio info: {e}")
-        return None
 
 
 def analyze_volume(file_path: str) -> float:
@@ -279,56 +212,3 @@ def process_audio_to_asset(
     
     return asset_filename
 
-
-def get_audio_duration(file_path: str) -> float:
-    """
-    Get the duration of an audio file in seconds.
-    
-    Args:
-        file_path: Path to audio file
-        
-    Returns:
-        Duration in seconds, or 0.0 if failed
-    """
-    try:
-        result = subprocess.run([
-            'ffprobe',
-            '-v', 'error',
-            '-show_entries', 'format=duration',
-            '-of', 'csv=p=0',
-            file_path
-        ], capture_output=True, encoding='utf-8', errors='replace', timeout=30)
-        
-        if result.returncode == 0 and result.stdout.strip():
-            return float(result.stdout.strip())
-        return 0.0
-        
-    except (subprocess.SubprocessError, ValueError):
-        return 0.0
-
-
-def needs_conversion(file_path: str) -> bool:
-    """
-    Check if an audio file needs conversion to target format.
-    
-    Args:
-        file_path: Path to audio file
-        
-    Returns:
-        True if conversion is needed
-    """
-    # Non-MP3 files always need conversion
-    if Path(file_path).suffix.lower() != '.mp3':
-        return True
-    
-    info = get_audio_info(file_path)
-    if info is None:
-        return True
-    
-    # Check if already in target format
-    if info.sample_rate != TARGET_SAMPLE_RATE:
-        return True
-    if info.channels != TARGET_CHANNELS:
-        return True
-    
-    return False

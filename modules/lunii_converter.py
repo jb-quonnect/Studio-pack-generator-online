@@ -11,7 +11,6 @@ Converts Studio Pack ZIP (story.json + assets/) into the native Lunii format:
 Binary formats strictly match olup/lunii-admin-web reference implementation.
 """
 
-import io
 import json
 import logging
 import os
@@ -20,8 +19,7 @@ import subprocess
 import tempfile
 import uuid
 import zipfile
-from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageOps
 

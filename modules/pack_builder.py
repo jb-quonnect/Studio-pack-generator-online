@@ -10,18 +10,14 @@ Orchestrates the complete pack generation process:
 """
 
 import os
-import shutil
 import logging
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Callable
+from typing import Optional, List, Callable
 from dataclasses import dataclass, field
 
-from .utils import (
-    clean_name, is_audio_file, is_image_file, is_special_file,
-    ensure_dir, generate_uuid
-)
-from .session_manager import SessionState, get_session_manager
-from .audio_processor import process_audio_to_asset, is_ffmpeg_available
+from .utils import clean_name, is_audio_file, is_special_file, generate_uuid
+from .session_manager import get_session_manager
+from .audio_processor import process_audio_to_asset
 from .image_processor import (
     process_image_to_asset, generate_text_image_to_asset,
     extract_image_from_mp3
@@ -537,27 +533,3 @@ def parse_folder_to_tree(folder_path: str) -> Optional[TreeNode]:
     folder_name = os.path.basename(folder_path.rstrip('/\\'))
     return parse_dir(folder_path, folder_name)
 
-
-def build_pack_from_folder(
-    folder_path: str,
-    options: Optional[BuildOptions] = None
-) -> Optional[str]:
-    """
-    Convenience function to build a pack from a folder.
-    
-    Args:
-        folder_path: Path to source folder
-        options: Build options
-        
-    Returns:
-        Path to generated ZIP or None if failed
-    """
-    tree = parse_folder_to_tree(folder_path)
-    if not tree:
-        return None
-    
-    builder = PackBuilder(options)
-    if builder.build_from_tree(tree):
-        return builder.get_output_zip_path()
-    
-    return None

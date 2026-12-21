@@ -1,8 +1,6 @@
 # Studio Pack Generator Online Dependencies
 
 streamlit>=1.30.0
-pandas>=2.0.0        # tableau de l'organiseur (st.data_editor)
-pydub>=0.25.1
 feedparser>=6.0.10
 Pillow>=10.0.0
 requests>=2.31.0

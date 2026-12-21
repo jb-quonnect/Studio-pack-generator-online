@@ -11,7 +11,7 @@ Provides a unified search function that merges and deduplicates results.
 import requests
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List, Dict, Optional, Any
+from typing import List
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)

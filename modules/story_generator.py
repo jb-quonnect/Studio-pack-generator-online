@@ -9,8 +9,8 @@ import json
 import os
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Any
-from dataclasses import dataclass, field, asdict
+from typing import Dict, List, Optional
+from dataclasses import dataclass, field
 from enum import Enum
 
 from .utils import generate_uuid
@@ -334,17 +334,6 @@ class StoryGenerator:
             action: The action node to link to
         """
         stage_node.ok_transition = action.id
-    
-    def add_option_to_action(self, action: ActionNode, stage_uuid: str) -> None:
-        """
-        Add a stage node as an option to an action.
-        
-        Args:
-            action: The action node
-            stage_uuid: UUID of the stage node to add
-        """
-        if stage_uuid not in action.options:
-            action.options.append(stage_uuid)
     
     def set_night_mode(self, enabled: bool = True) -> None:
         """Enable or disable night mode."""

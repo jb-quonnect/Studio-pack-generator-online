@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Optional, Tuple
 
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageDraw, ImageFont
 
 from .utils import compute_sha1, ensure_dir
 
@@ -314,21 +314,3 @@ def extract_image_from_mp3(mp3_path: str, output_path: str) -> bool:
         logger.debug(f"No cover art in {mp3_path}: {e}")
         return False
 
-
-def create_thumbnail(
-    source_image: str,
-    output_path: str,
-    size: Tuple[int, int] = (320, 240)
-) -> bool:
-    """
-    Create a thumbnail from a source image.
-    
-    Args:
-        source_image: Path to source image
-        output_path: Path for thumbnail
-        size: Thumbnail dimensions
-        
-    Returns:
-        True if successful
-    """
-    return process_image(source_image, output_path, size[0], size[1])

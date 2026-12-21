@@ -8,7 +8,6 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from typing import Optional
 
 
 def compute_sha1(file_path: str) -> str:
@@ -26,19 +25,6 @@ def compute_sha1(file_path: str) -> str:
         while chunk := f.read(8192):
             sha1.update(chunk)
     return sha1.hexdigest()
-
-
-def compute_sha1_from_bytes(data: bytes) -> str:
-    """
-    Compute SHA1 hash from bytes.
-    
-    Args:
-        data: Bytes to hash
-        
-    Returns:
-        SHA1 hash as hexadecimal string
-    """
-    return hashlib.sha1(data).hexdigest()
 
 
 def clean_name(name: str) -> str:
@@ -72,23 +58,6 @@ def clean_name(name: str) -> str:
     return cleaned if cleaned else name_without_ext
 
 
-def get_asset_filename(file_path: str, extension: Optional[str] = None) -> str:
-    """
-    Generate asset filename using SHA1 hash.
-    
-    Args:
-        file_path: Path to the source file
-        extension: Optional extension override (without dot)
-        
-    Returns:
-        Filename in format: {sha1}.{extension}
-    """
-    sha1 = compute_sha1(file_path)
-    if extension is None:
-        extension = Path(file_path).suffix.lstrip('.')
-    return f"{sha1}.{extension}"
-
-
 def ensure_dir(path: str) -> str:
     """
     Ensure a directory exists, creating it if necessary.
@@ -115,20 +84,6 @@ def is_audio_file(filename: str) -> bool:
     """
     audio_extensions = {'.mp3', '.ogg', '.opus', '.wav', '.m4a', '.flac'}
     return Path(filename).suffix.lower() in audio_extensions
-
-
-def is_image_file(filename: str) -> bool:
-    """
-    Check if a file is a supported image format.
-    
-    Args:
-        filename: Filename to check
-        
-    Returns:
-        True if image file, False otherwise
-    """
-    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp'}
-    return Path(filename).suffix.lower() in image_extensions
 
 
 def is_special_file(filename: str) -> bool:
@@ -166,25 +121,6 @@ def sanitize_filename(filename: str) -> str:
     for char in invalid_chars:
         result = result.replace(char, '_')
     return result
-
-
-def format_duration(seconds: float) -> str:
-    """
-    Format duration in seconds to human-readable string.
-    
-    Args:
-        seconds: Duration in seconds
-        
-    Returns:
-        Formatted string like "3:45" or "1:23:45"
-    """
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = int(seconds % 60)
-    
-    if hours > 0:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes}:{secs:02d}"
 
 
 def generate_uuid() -> str:

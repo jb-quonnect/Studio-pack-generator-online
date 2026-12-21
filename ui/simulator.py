@@ -10,10 +10,9 @@ Allows users to:
 """
 
 import streamlit as st
-from typing import Optional, List, Dict, Any
+from typing import Optional, List
 from dataclasses import dataclass
 import os
-import base64
 
 from modules.story_generator import StoryPack, StageNode, ActionNode, load_story_pack
 
@@ -339,58 +338,3 @@ def render_simulator_tab(output_dir: str) -> None:
         st.session_state.simulator_state = init_simulator_state(pack, assets_dir)
         st.rerun()
 
-
-def get_pack_statistics(pack: StoryPack) -> Dict[str, Any]:
-    """
-    Get statistics about a pack.
-    
-    Args:
-        pack: Story pack to analyze
-        
-    Returns:
-        Dictionary with statistics
-    """
-    stats = {
-        'title': pack.title,
-        'total_nodes': len(pack.stage_nodes),
-        'menu_count': 0,
-        'story_count': 0,
-        'action_count': len(pack.action_nodes),
-        'max_depth': 0,
-        'night_mode': pack.night_mode
-    }
-    
-    for node in pack.stage_nodes:
-        if node.type == 'menu':
-            stats['menu_count'] += 1
-        elif node.type == 'story':
-            stats['story_count'] += 1
-    
-    # Calculate max depth (simplified)
-    def get_depth(node_uuid: str, visited: set, depth: int = 0) -> int:
-        if node_uuid in visited or depth > 20:
-            return depth
-        visited.add(node_uuid)
-        
-        node = get_node_by_uuid(pack, node_uuid)
-        if not node or not node.ok_transition:
-            return depth
-        
-        action = get_action_by_id(pack, node.ok_transition)
-        if not action:
-            return depth
-        
-        max_child_depth = depth
-        for option_uuid in action.options:
-            child_depth = get_depth(option_uuid, visited.copy(), depth + 1)
-            max_child_depth = max(max_child_depth, child_depth)
-        
-        return max_child_depth
-    
-    # Find entrypoint and calculate depth
-    for node in pack.stage_nodes:
-        if node.type == 'entrypoint':
-            stats['max_depth'] = get_depth(node.uuid, set())
-            break
-    
-    return stats

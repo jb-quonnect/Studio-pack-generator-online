@@ -230,36 +230,6 @@ def add_folder(state: OrgState, name: str, parent: Optional[str] = None) -> OrgF
     return folder
 
 
-def delete_folder(state: OrgState, fid: str) -> None:
-    """Supprime un dossier : son contenu remonte au parent."""
-    folder = state.folder_by_id(fid)
-    if not folder:
-        return
-    fallback = folder.parent
-    for item in state.items:
-        if item.folder == fid:
-            item.folder = fallback
-    for sub in state.folders:
-        if sub.parent == fid:
-            sub.parent = fallback
-    state.folders = [f for f in state.folders if f.id != fid]
-
-
-def move_folder(state: OrgState, fid: str, delta: int) -> None:
-    """Déplace un dossier parmi ses frères (mêmes parents)."""
-    folder = state.folder_by_id(fid)
-    if not folder:
-        return
-    siblings = state.children_of(folder.parent)
-    pos = siblings.index(folder)
-    new_pos = pos + delta
-    if not (0 <= new_pos < len(siblings)):
-        return
-    other = siblings[new_pos]
-    i, j = state.folders.index(folder), state.folders.index(other)
-    state.folders[i], state.folders[j] = state.folders[j], state.folders[i]
-
-
 def assign(state: OrgState, item_ids: set, target: Optional[str]) -> None:
     """Déplace les items vers `target`, en fin de dossier de destination."""
     moved = [i for i in state.items if i.id in item_ids]
@@ -281,38 +251,6 @@ def assign(state: OrgState, item_ids: set, target: Optional[str]) -> None:
         for fid in sorted(by_folder, key=lambda f: rank.get(f, 10**6))
         for item in by_folder[fid]
     ]
-
-
-def sort_items(state: OrgState, key: Callable[[OrgItem], Any], reverse: bool = False,
-               only: Optional[set] = None) -> None:
-    """Trie les items à l'intérieur de chaque dossier."""
-    by_folder: Dict[Optional[str], List[OrgItem]] = {}
-    for item in state.items:
-        by_folder.setdefault(item.folder, []).append(item)
-
-    for fid, lst in by_folder.items():
-        if only is not None and not any(i.id in only for i in lst):
-            continue
-        lst.sort(key=key, reverse=reverse)
-
-    rank = _folder_rank(state)
-    state.items = [
-        item
-        for fid in sorted(by_folder, key=lambda f: rank.get(f, 10**6))
-        for item in by_folder[fid]
-    ]
-
-
-def split_by_count(state: OrgState, size: int, prefix: str = "Chapitre") -> None:
-    """Redécoupe tous les items conservés en chapitres de `size` éléments."""
-    kept = state.kept
-    if not kept or size < 1:
-        return
-    state.folders = []
-    for start in range(0, len(kept), size):
-        folder = add_folder(state, f"{prefix} {start // size + 1}")
-        for item in kept[start:start + size]:
-            item.folder = folder.id
 
 
 def split_by_meta(state: OrgState, meta_key: str, label: str = "") -> int:

@@ -9,10 +9,9 @@ Handles RSS feed parsing and podcast episode management:
 """
 
 import os
-import re
 import logging
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict
 from urllib.parse import urlparse
 import requests
 
@@ -21,7 +20,7 @@ try:
 except ImportError:
     feedparser = None
 
-from .utils import sanitize_filename, ensure_dir, format_duration
+from .utils import sanitize_filename, ensure_dir
 
 
 logger = logging.getLogger(__name__)
@@ -437,82 +436,3 @@ def download_feed_image(feed: RssFeed, output_dir: str) -> Optional[str]:
         logger.error(f"Failed to download feed image: {e}")
         return None
 
-
-def split_episodes_into_parts(
-    episodes: List[RssEpisode],
-    episodes_per_part: int = 10
-) -> List[List[RssEpisode]]:
-    """
-    Split episodes into parts based on the specified size.
-    
-    Args:
-        episodes: List of episodes
-        episodes_per_part: Number of episodes per part
-        
-    Returns:
-        List of lists, each representing a part
-    """
-    if episodes_per_part <= 0:
-        episodes_per_part = 10
-    
-    parts = []
-    for i in range(0, len(episodes), episodes_per_part):
-        parts.append(episodes[i:i + episodes_per_part])
-    
-    return parts
-
-
-def group_episodes_by_season(
-    episodes: List[RssEpisode]
-) -> Dict[Optional[int], List[RssEpisode]]:
-    """
-    Group episodes by season number.
-    
-    Args:
-        episodes: List of episodes
-        
-    Returns:
-        Dictionary with season number as key, episodes as value
-    """
-    seasons: Dict[Optional[int], List[RssEpisode]] = {}
-    
-    for episode in episodes:
-        season = episode.season
-        if season not in seasons:
-            seasons[season] = []
-        seasons[season].append(episode)
-    
-    return seasons
-
-
-def filter_episodes_by_duration(
-    episodes: List[RssEpisode],
-    min_duration: float = 0
-) -> List[RssEpisode]:
-    """
-    Filter episodes by minimum duration.
-    
-    Args:
-        episodes: List of episodes
-        min_duration: Minimum duration in seconds
-        
-    Returns:
-        Filtered list of episodes
-    """
-    if min_duration <= 0:
-        return episodes
-    
-    return [ep for ep in episodes if ep.duration >= min_duration]
-
-
-def get_selected_episodes(episodes: List[RssEpisode]) -> List[RssEpisode]:
-    """
-    Get only the selected episodes.
-    
-    Args:
-        episodes: List of all episodes
-        
-    Returns:
-        List of selected episodes
-    """
-    return [ep for ep in episodes if ep.selected]

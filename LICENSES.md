@@ -14,11 +14,6 @@ This application uses the following open-source libraries:
 - **Homepage:** https://python-pillow.org
 - **Purpose:** Image processing and generation
 
-### PyDub
-- **License:** MIT License
-- **Homepage:** https://github.com/jiaaro/pydub
-- **Purpose:** Audio manipulation and conversion
-
 ### feedparser
 - **License:** BSD License
 - **Homepage:** https://github.com/kurtmckee/feedparser
