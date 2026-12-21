@@ -2,7 +2,7 @@
 
 Relevé fait le 21 décembre 2026 pour décider si le dépôt et le site peuvent rester publics. Ce texte n'est pas un avis d'avocat : il repère les sujets et propose des précautions. Avant toute diffusion plus large ou tout usage commercial, un juriste en propriété intellectuelle devrait le relire.
 
-Contexte : le site est utilisé par JB et quelques membres de la communauté des bidouilleurs Lunii, sans revenu. L'éditeur est QUONNECT SASU.
+Contexte : c'est un projet personnel de JB, à titre de particulier, sans revenu. Le site sert à JB et à quelques membres de la communauté des bidouilleurs Lunii. Aucune société n'édite le site ni le code, et aucune ne doit être citée dans le dépôt ou sur le site.
 
 ## Chiffrement Lunii et interopérabilité
 
@@ -39,6 +39,7 @@ Le gestionnaire « Ma Lunii » interroge l'API du Luniistore avec un compte invi
 ## Licences
 
 - Le dépôt n'a pas de fichier de licence. Par défaut, personne n'a le droit de réutiliser le code, alors que le README annonçait une licence MIT jusqu'au 21 décembre 2026. Il faut choisir et ajouter un fichier `LICENSE`.
+- JB veut que le code soit partageable, sans usage commercial et avec citation de la source. La licence proposée est la [PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/), écrite pour du logiciel : elle autorise l'usage, la modification et la diffusion à des fins non commerciales, et oblige à transmettre la licence et la mention « Required Notice » qui cite l'auteur et le dépôt. Elle n'impose pas de publier les versions modifiées sous la même licence. L'autre candidate, la CC BY-NC-SA 4.0, ajoute cette obligation, mais Creative Commons déconseille ses licences pour du code. Aucune des deux n'est une licence « open source » au sens de l'OSI, et GitHub affichera « Other ». La licence ne s'applique qu'au code écrit pour ce projet : les parties reprises de jersou gardent leur licence MIT.
 - Le projet d'origine, jersou/studio-pack-generator, est sous licence MIT : il faut conserver sa mention de copyright.
 - Lunii.QT est sous GPL-3.0. Pour la V3, l'appli doit réimplémenter la méthode, qui est une suite d'opérations et n'est pas protégée en tant que telle, sans recopier son code.
 - lunii-admin-web n'a pas de licence. Si [lunii_manager.js](../static/lunii_manager.js) en recopie des passages, ils ne sont pas réutilisables en droit strict. Il faudrait demander une licence à son auteur ou réécrire ces passages.
@@ -47,5 +48,5 @@ Le gestionnaire « Ma Lunii » interroge l'API du Luniistore avec un compte invi
 
 ## Obligations du site
 
-- Mentions légales (loi pour la confiance dans l'économie numérique, article 6) : nom de l'éditeur, adresse, numéro RCS, directeur de la publication et hébergeur. Le site n'affiche aujourd'hui qu'un avertissement d'usage.
-- Données personnelles : les journaux du serveur conservent les adresses IP, et les statistiques Umami, si elles fonctionnent, enregistrent les visites sans cookie. Une courte page « Confidentialité » suffit : quelles données, combien de temps, qui contacter.
+- Mentions légales (loi pour la confiance dans l'économie numérique) : un particulier qui publie un site à titre non professionnel peut ne pas afficher son identité. Il doit alors afficher le nom, l'adresse et le téléphone de l'hébergeur, et avoir donné son identité à cet hébergeur. Le site n'affiche aujourd'hui qu'un avertissement d'usage, corrigé le 21 décembre 2026 : il ne prétend plus que les fichiers sont supprimés après la génération.
+- Données personnelles : les journaux du serveur conservent les adresses IP, et les statistiques Umami, qui fonctionnent, enregistrent les visites sans cookie. Une courte page « Confidentialité » suffit : quelles données, combien de temps, qui contacter.

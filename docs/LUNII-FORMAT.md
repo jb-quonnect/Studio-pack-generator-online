@@ -89,7 +89,7 @@ Méthode publiée par Lunii.QT (`pkg/api/device_lunii.py`, lu le 21/12/2026) et 
 | `.md` | Clé et IV de chiffrement des histoires | Fichier `bt` de chaque pack |
 |-------|----------------------------------------|-----------------------------|
 | version 6 (112 o) | dérivés du numéro de série, voir ci-dessous | copie de `md[0x40:0x60]` (32 o), identique pour tous les packs |
-| version 7 (128 o) | `clé = inv32(md[0x40:0x50])`, `IV = inv32(md[0x50:0x60])` | à documenter avant implémentation |
+| version 7 (128 o) | `clé = inv32(md[0x40:0x50])`, `IV = inv32(md[0x50:0x60])` | `série_ascii + 00×10 + 8 premiers caractères de la série` (32 o), identique pour tous les packs |
 
 Numéro de série : 14 caractères ASCII à l'offset `0x1A`. Pour un `.md` en version 6 :
 
@@ -102,11 +102,13 @@ IV  = inv32( 00×8 + 8 premiers caractères de la série )
 
 Chiffrement : AES-128-CBC sur les 512 premiers octets de `li`, `ri`, `si` et de chaque fichier de `rf/` et `sf/`, sans rembourrage pour les fichiers de 512 o ou plus. Un fichier plus court est complété par des zéros jusqu'à un multiple de 16, et ces zéros restent dans le fichier. `ni` et `nm` restent en clair.
 
+Sur V3, l'octet 24 de l'en-tête `ni` (marqueur « pack d'usine ») doit valoir **0**, comme dans les packs officiels et les packs créés par Mon Studio Lunii. Avec la valeur 1, celle des packs V2, un appareil en firmware 3.3.x affiche « Error SD card » à la sélection du pack (Lunii.QT, tickets #91 et #94 de novembre 2026 ; lecture réussie sur une V3 en firmware 3.3.4 et `.md` v7 avec le marqueur à 0).
+
 Pour passer d'un pack V2 à un pack V3, Lunii.QT déchiffre le premier bloc avec la clé commune XXTEA puis le rechiffre en AES, et ignore le `bt` de l'archive. C'est la stratégie retenue pour l'appli : le serveur produit un seul format, chiffré pour la V2, et le navigateur le rechiffre à l'installation sur une V3. WebCrypto ne propose AES-CBC qu'avec rembourrage PKCS7 : chiffrer les 512 octets puis garder les 512 premiers octets du résultat donne le même chiffré.
 
-**Appareil de JB (V3, décembre 2026)** : `.md` version 6, firmware 3.1.5. Le pack d'accueil `.onboarding/` est stocké entièrement en clair, ce qui ne permet pas de valider la clé. Un pack de test chiffré par cette méthode a été copié dans `.content/1479FCC3` le 21/12/2026 ; résultat de lecture à reporter ici.
+**Appareil de JB (V3, décembre 2026)** : livré avec un `.md` version 6 et le firmware 3.1.5. Le pack d'accueil `.onboarding/` est stocké en clair, ce qui ne permet pas de valider la clé. Un premier pack de test, chiffré par la méthode v6, a été copié le 21/12/2026, mais l'appareil n'a pas pu le lire : il restait bloqué sur l'écran d'initialisation. L'initialisation dans l'application mobile Lunii a ensuite effacé `.content/` et `.pi` (seul le pack offert est resté), mis à jour le firmware en 3.3.4 et réécrit le `.md` en version 7. Elle a aussi créé `.cfg`, `.logo`, `.syncextras`, `etc/wifi.prefs` et `st/ke`. Un second pack de test suit la méthode v7 avec le marqueur d'usine à 0.
 
-Lunii.QT recommande d'éviter les mises à jour du firmware des V3, qui pourraient fermer cette possibilité.
+Conséquences : une V3 neuve doit être initialisée dans l'application mobile avant tout essai, et une synchronisation avec cette application peut effacer les packs installés par USB. Lunii.QT recommande d'éviter les mises à jour du firmware des V3, qui pourraient fermer cette possibilité.
 
 ---
 
@@ -123,7 +125,7 @@ En-tête (512 o, little-endian) — cf. `FsStoryPackWriter.write()` et `generate
 | 12 | int32 | nombre de stage nodes | |
 | 16 | int32 | nombre d'images (distinctes côté Java) | |
 | 20 | int32 | nombre de sons (distincts côté Java) | |
-| 24 | int8 | **factory flag** = `1` | évite l'inspection par l'appli Luniistore officielle |
+| 24 | int8 | **factory flag** : `1` sur V2, **`0` sur V3** | sur V2, `1` évite l'inspection par l'appli Luniistore officielle ; sur V3 en firmware 3.3.x, `1` rend le pack illisible (voir §3) |
 
 Chaque **stage node** (44 o) :
 
