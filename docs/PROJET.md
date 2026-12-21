@@ -59,6 +59,7 @@ Prises le 21 décembre 2026 :
    - V2, pack avec chapitres : démarrage sur le premier élément, retour sur l'histoire écoutée en fin de lecture ;
    - atelier : un titre avec la voix de JB, l'image d'un chapitre modifiée, résultat écouté sur la Lunii ;
    - V3 : installation complète d'un nouveau pack par « Ma Lunii », jamais faite par l'écran du site (le pack de test 1479FCC3 est encore sur l'appareil).
+   - V3 : ne pas accepter la réparation Windows, installer un pack, éjecter proprement, rebrancher : le pack est-il toujours là, le popup revient-il ? (les packs de test ont disparu le 21/12/2026 après une réparation du lecteur, voir JOURNAL.md).
    En cas d'échec, noter le modèle, le pack, l'écran ou le message affiché, et à quel moment de la navigation.
 2. Rendre la génération fiable : ne plus tronquer les titres, nommer les épisodes RSS sans collision, empêcher l'éditeur de réappliquer un ancien état de l'organiseur.
 3. Protéger le serveur : filtrer les adresses que le serveur télécharge, ajouter des délais maximaux et des plafonds de taille, sortir le jeton Radio France du code, corriger la mention légale.
@@ -66,6 +67,8 @@ Prises le 21 décembre 2026 :
 5. Défauts mineurs connus : une régénération donne un nouvel UUID, donc un second pack sur l'appareil au lieu de remplacer le premier ; le ZIP « Studio » reste illisible par STUdio.
 
 ## Questions ouvertes
+
+- Pourquoi le lecteur de la Lunii V3 est-il signalé « à réparer » dès le premier branchement, et la réparation Windows détache-t-elle les packs ? Le popup est apparu avant toute installation de notre part (21/12/2026).
 
 - Le dépôt GitHub est rangé sous un compte dont le nom contient celui de la société. JB ne veut pas le déplacer pour l'instant (21/12/2026).
 

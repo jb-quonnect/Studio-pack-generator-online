@@ -577,6 +577,10 @@
         isInstalling = true;
         renderUI();
 
+        // Dossier du pack créé par cette installation : supprimé si elle échoue
+        // avant l'ajout au .pi, pour ne pas laisser un pack à moitié écrit.
+        let createdPack = null;
+
         try {
             updateInstallStatus('Extraction du ZIP...');
 
@@ -632,7 +636,10 @@
 
             // Copy files to device
             const contentDir = await deviceHandle.getDirectoryHandle('.content', { create: true });
+            let existed = true;
+            try { await contentDir.getDirectoryHandle(packRef); } catch (_) { existed = false; }
             const packDir = await contentDir.getDirectoryHandle(packRef, { create: true });
+            if (!existed) createdPack = { contentDir, packRef };
 
             let count = 0;
             let riData = null;
@@ -704,11 +711,15 @@
                 }
             }
 
+            createdPack = null;
             showNotification(`"${packTitle}" installé avec succès !`);
             await refreshPacks();
 
         } catch (e) {
             console.error('Install error:', e);
+            if (createdPack) {
+                try { await createdPack.contentDir.removeEntry(createdPack.packRef, { recursive: true }); } catch (_) {}
+            }
             showNotification(`Erreur: ${e.message}`, true);
         } finally {
             isInstalling = false;

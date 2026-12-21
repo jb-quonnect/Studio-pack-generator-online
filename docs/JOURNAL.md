@@ -40,3 +40,12 @@ Premiers tests automatiques (`tests/`, 38 tests unittest) : génération, naviga
 
 **Fin de session.** Code et documentation poussés en production (commits `d1384be` et `0bf0864`). JB teste la V2 le soir même, selon la liste de l'étape 1 de PROJET.md ; la session suivante commence par ses résultats. Le dossier `studio_repo_tmp` reste à supprimer à la main (Google Drive bloque la suppression).
 
+**Nuit, les packs de la V3 ont disparu.** Au branchement, `.content/` et `.pi` étaient vides (le pack de test 1479FCC3 n'y était plus) et un dossier `FOUND.000` d'une centaine de fichiers `.CHK` était apparu. JB avait cliqué pour la première fois sur « Réparer le lecteur » du popup Windows, puis synchronisé avec l'appli Lunii pour remettre le pack offert. Il a aussi eu ce popup dès le tout premier branchement de la Lunii sortie d'usine, avant toute installation de notre part : le lecteur est donc marqué « sale » sans que notre code y soit pour rien.
+
+Observation de la synchro par l'appli Windows (lecture seule, relevé du lecteur toutes les 2 secondes) : création de `.cfg` et `.logo`, écriture du pack dans `.content/9CB718F5.tmp`, renommage en `9CB718F5`, écriture de `bt`, puis du `.pi` (16 o) en dernier. `.md`, `st/` et `etc/` inchangés. Le pack officiel a le marqueur d'usine à 0, 44 nœuds, 15 images, 32 sons, et pas de fichier `md`. Notre installation fait déjà `bt` puis `.pi` en dernier ; elle n'a pas de dossier temporaire, le navigateur ne pouvant pas renommer un dossier sur un disque local.
+
+Les `.CHK` contiennent des morceaux de packs sans nom : une archive tar du pack offert (47 Mo), deux `ni` (9 et 44 nœuds), des BMP, des MP3 et une vingtaine de blocs chiffrés de 1 à 4 Mo. La réparation Windows a détaché les fichiers de l'arborescence. Ce qui a corrompu le système de fichiers avant n'est pas établi, et le journal Windows ne garde pas le rapport de réparation.
+
+Correctif dans `lunii_manager.js` : si l'installation échoue avant l'ajout au `.pi`, le dossier du pack à moitié écrit est supprimé. Tests : 38 OK.
+
+Test à faire : ne pas accepter la réparation Windows, installer un pack avec « Ma Lunii », éjecter proprement, rebrancher. Un popup au premier branchement après l'appli officielle seule indiquerait que c'est la Lunii qui laisse le lecteur sale ; un popup seulement après nos installations ferait chercher un défaut d'écriture côté navigateur.
