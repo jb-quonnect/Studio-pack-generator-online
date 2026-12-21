@@ -4,7 +4,9 @@ Lunii Pack Converter
 Converts Studio Pack ZIP (story.json + assets/) into the native Lunii format:
 - BMP 4-bit Grayscale RLE images
 - MP3 Mono 44100Hz 64kbps (no ID3 tags)
-- XXTEA encryption (V2) or AES-CBC (V3)
+- XXTEA encryption (forme appareil V2). Les Lunii V3 (AES) reçoivent ce même
+  pack : static/lunii_manager.js le rechiffre à l'installation avec les clés
+  de l'appareil (cf. docs/LUNII-FORMAT.md §3).
 - Binary index files (.ni, .li, .ri, .si, .bt)
 - Structured .content/REF/ directory
 
@@ -58,6 +60,33 @@ BLANK_MP3 = bytes([
     0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0, 0xB0,
     0xC0, 0xD0, 0xE0, 0xFF,
 ] + [0x00] * 36)
+
+_blank_mp3_cache: Optional[bytes] = None
+
+
+def blank_mp3() -> bytes:
+    """Silence au format Lunii (MP3 mono 44,1 kHz 64 kbps, sans ID3), pour les
+    nœuds sans son. Généré par FFmpeg ; l'ancien BLANK_MP3, une trame stéréo
+    tronquée, ne sert qu'en dernier recours."""
+    global _blank_mp3_cache
+    if _blank_mp3_cache is None:
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "blank.mp3")
+            try:
+                subprocess.run(
+                    ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                     "-i", "anullsrc=r=44100:cl=mono", "-t", "0.5",
+                     "-ar", "44100", "-ac", "1", "-b:a", "64k", "-map_metadata", "-1",
+                     "-id3v2_version", "0", "-write_id3v1", "0", "-write_xing", "0", out],
+                    check=True, capture_output=True, timeout=30)
+                with open(out, "rb") as f:
+                    _blank_mp3_cache = f.read()
+            except Exception as e:
+                logger.error(f"Cannot generate blank MP3, using legacy frame: {e}")
+                _blank_mp3_cache = BLANK_MP3
+    return _blank_mp3_cache
+
 
 # ─── XXTEA Encryption (V2) ───────────────────────────────────────────────────
 
@@ -179,28 +208,6 @@ def xxtea_decrypt(data: bytes, key: bytes = XXTEA_KEY_V2) -> bytes:
     return _uint32_to_bytes(decrypted)
 
 
-# ─── AES-CBC Encryption (V3) ─────────────────────────────────────────────────
-
-
-def aes_cbc_encrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
-    """Encrypt data using AES-CBC with PKCS7 padding."""
-    try:
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-        from cryptography.hazmat.primitives import padding
-
-        padder = padding.PKCS7(128).padder()
-        padded = padder.update(data) + padder.finalize()
-
-        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
-        encryptor = cipher.encryptor()
-        return encryptor.update(padded) + encryptor.finalize()
-    except ImportError:
-        raise ImportError(
-            "Le chiffrement V3 nécessite le package 'cryptography'. "
-            "Installez-le avec: pip install cryptography"
-        )
-
-
 # ─── Encrypt First Block (matching reference encryptFirstBlock) ──────────────
 
 
@@ -256,7 +263,7 @@ def convert_image_to_lunii_bmp(image_path: str) -> bytes:
     img = img.transpose(Image.FLIP_TOP_BOTTOM)
 
     width, height = img.size
-    pixels = list(img.getdata())
+    pixels = list(img.get_flattened_data() if hasattr(img, 'get_flattened_data') else img.getdata())
 
     # RLE4 encode: encode as 4-bit grayscale with RLE compression (comp=2)
     # Matching reference: quantize each pixel to 4-bit (0-15)
@@ -716,6 +723,8 @@ def validate_studio_pack(zip_path: str) -> Tuple[bool, str]:
                     images.add(node['image'])
                 if node.get('audio'):
                     audios.add(node['audio'])
+                if node.get('storyAudio'):
+                    audios.add(node['storyAudio'])
 
             missing = []
             for img in images:
@@ -748,13 +757,9 @@ class LuniiPackConverter:
         result_path = converter.convert(progress_callback=my_callback)
     """
 
-    def __init__(self, zip_path: str, version: str = "V2",
-                 aes_key: Optional[bytes] = None,
-                 aes_iv: Optional[bytes] = None):
+    def __init__(self, zip_path: str, version: str = "V2"):
         self.zip_path = zip_path
         self.version = version
-        self.aes_key = aes_key
-        self.aes_iv = aes_iv
         self._progress_callback: Optional[Callable[[float, str], None]] = None
 
     def _update_progress(self, progress: float, message: str):
@@ -766,16 +771,13 @@ class LuniiPackConverter:
         """Get the encryption function for the current version."""
         if self.version == "V2":
             return lambda data: xxtea_encrypt(data, XXTEA_KEY_V2)
-        elif self.version == "V3":
-            if not self.aes_key or not self.aes_iv:
-                raise ValueError("AES key and IV required for V3")
-            return lambda data: aes_cbc_encrypt(data, self.aes_key, self.aes_iv)
-        else:
-            raise ValueError(f"Unknown version: {self.version}")
+        # Pas de chemin V3 ici : la V3 est rechiffrée côté navigateur.
+        raise ValueError(f"Version non prise en charge : {self.version}")
 
     def convert(self, output_path: Optional[str] = None,
                 progress_callback: Optional[Callable[[float, str], None]] = None) -> Optional[str]:
         self._progress_callback = progress_callback
+        self.last_error: Optional[str] = None
 
         try:
             self._update_progress(0.0, "Vérification du format...")
@@ -787,6 +789,7 @@ class LuniiPackConverter:
             is_valid, msg = validate_studio_pack(self.zip_path)
             if not is_valid:
                 logger.error(f"Pack validation failed: {msg}")
+                self.last_error = msg
                 self._update_progress(0.0, f"❌ {msg}")
                 return None
 
@@ -796,6 +799,7 @@ class LuniiPackConverter:
 
         except Exception as e:
             logger.error(f"Lunii conversion failed: {e}", exc_info=True)
+            self.last_error = str(e)
             self._update_progress(0.0, f"❌ Erreur: {e}")
             return None
 
@@ -839,10 +843,18 @@ class LuniiPackConverter:
                 root_action_id = node['okTransition'].get('actionNode')
                 break
 
+        # Liste (action) qui propose chaque nœud, et sa position dans la liste :
+        # en fin d'histoire, on revient sur cette liste, molette sur l'histoire écoutée.
+        parent_list = {}
+        for action in action_nodes:
+            for pos, opt in enumerate(action.get('options', [])):
+                parent_list.setdefault(opt, (action['id'], pos))
+
         for node in stage_nodes:
             story_audio = node.get('storyAudio')
-            if story_audio and node.get('audio'):
-                # This node has both announcement and story audio → split it
+            if story_audio:
+                # Story node → split it (the announcement may have no audio: a TTS
+                # failure must not swallow the story, it gets a blank instead)
 
                 # 1. Announcement node: keeps image + short audio
                 #    Gets okTransition to a NEW action that leads to the playback node
@@ -877,7 +889,10 @@ class LuniiPackConverter:
                 # menu; fall back to the root menu, matching official packs which always
                 # bring the child back to a menu after an episode.
                 orig_home = node.get('homeTransition') or {}
-                return_action_id = orig_home.get('actionNode') or root_action_id
+                return_action_id, return_index = parent_list.get(node['uuid'], (None, 0))
+                if not return_action_id:
+                    return_action_id = orig_home.get('actionNode') or root_action_id
+                    return_index = 0
 
                 # 2. Playback node: full story audio, no image, autoplay + pause
                 playback_node = {
@@ -899,11 +914,11 @@ class LuniiPackConverter:
                     # and HOME back to the parent menu, as official packs do.
                     playback_node['okTransition'] = {
                         'actionNode': return_action_id,
-                        'optionIndex': 0
+                        'optionIndex': return_index
                     }
                     playback_node['homeTransition'] = {
                         'actionNode': return_action_id,
-                        'optionIndex': 0
+                        'optionIndex': return_index
                     }
                 else:
                     # No menu to return to: disable autoplay so the firmware does not
@@ -925,7 +940,8 @@ class LuniiPackConverter:
                 # vs optionIndex>=0 = "auto-jump to that option"
                 if has_transition and 'optionIndex' not in node.get('okTransition', {}):
                     if node_type in ('entrypoint', 'cover', ''):
-                        node['okTransition']['optionIndex'] = -1
+                        # 0 = première option ; -1 signifie « option au hasard » pour STUdio
+                        node['okTransition']['optionIndex'] = 0
 
                 if 'controlSettings' not in node:
                     if node_type in ('entrypoint', 'cover'):
@@ -1022,23 +1038,21 @@ class LuniiPackConverter:
             name = asset['name']
 
             if name == '__BLANK_MP3__':
-                mp3_data = BLANK_MP3
+                mp3_data = blank_mp3()
             elif name in converted_audio_cache:
                 mp3_data = converted_audio_cache[name]
             else:
+                # Un son manquant ou inconvertible donnerait une histoire muette
+                # sur la Lunii : on arrête la conversion plutôt que de le masquer.
                 aud_path = asset_paths.get(name, '')
                 if not os.path.exists(aud_path):
-                    logger.warning(f"Audio asset not found: {name}")
-                    mp3_data = BLANK_MP3
-                else:
-                    temp_mp3 = os.path.join(tmpdir, f"temp_audio_{idx}.mp3")
-                    if convert_audio_to_lunii_mp3(aud_path, temp_mp3):
-                        with open(temp_mp3, 'rb') as f:
-                            mp3_data = f.read()
-                        os.remove(temp_mp3)
-                    else:
-                        logger.error(f"Failed to convert audio: {name}")
-                        mp3_data = BLANK_MP3
+                    raise RuntimeError(f"Fichier audio introuvable dans le pack : {name}")
+                temp_mp3 = os.path.join(tmpdir, f"temp_audio_{idx}.mp3")
+                if not convert_audio_to_lunii_mp3(aud_path, temp_mp3):
+                    raise RuntimeError(f"Conversion audio impossible : {name}")
+                with open(temp_mp3, 'rb') as f:
+                    mp3_data = f.read()
+                os.remove(temp_mp3)
                 converted_audio_cache[name] = mp3_data
 
             encrypted_data = encrypt_first_block(mp3_data, encrypt_fn)
@@ -1065,13 +1079,10 @@ class LuniiPackConverter:
         si_encrypted = encrypt_first_block(si_data, encrypt_fn)
 
         # Generate BT
-        if self.version == "V2":
-            uuid_bytes = bytes.fromhex(story_uuid.replace('-', ''))
-            bt_data = generate_bt_v2(ri_encrypted, uuid_bytes)
-        else:
-            # V3: bt binary comes from the device itself
-            # For standalone conversion, write a minimal marker
-            bt_data = bytes(64)
+        # bt provisoire : le JS le régénère à l'installation avec la clé de
+        # l'appareil (V2) ou les valeurs du .md (V3).
+        uuid_bytes = bytes.fromhex(story_uuid.replace('-', ''))
+        bt_data = generate_bt_v2(ri_encrypted, uuid_bytes)
 
         # Write index files
         with open(os.path.join(content_dir, 'ni'), 'wb') as f:
@@ -1094,7 +1105,7 @@ class LuniiPackConverter:
             f"ref: {pack_ref}\n"
             f"packType: custom\n"
         )
-        with open(os.path.join(content_dir, 'md'), 'w', encoding='utf-8') as f:
+        with open(os.path.join(content_dir, 'md'), 'w', encoding='utf-8', newline='\n') as f:
             f.write(md_content)
 
         # Package to ZIP

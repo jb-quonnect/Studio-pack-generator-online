@@ -113,6 +113,9 @@ class PackBuilder:
         
         # File counter for warning
         self._files_generated = 0
+
+        # Problèmes non bloquants à montrer à l'utilisateur (voix manquantes…)
+        self.warnings: List[str] = []
     
     def _update_progress(self, message: str):
         """Update progress callback if set."""
@@ -124,7 +127,7 @@ class PackBuilder:
     def _increment_file_count(self, count: int = 1):
         """Increment file counter and update session."""
         self._files_generated += count
-        get_session_manager().increment_file_count(count)
+        self._session_manager.increment_file_count(count)
     
     def build_from_tree(self, root: TreeNode) -> bool:
         """
@@ -305,6 +308,9 @@ class PackBuilder:
                 # Clean up temp file
                 if os.path.exists(temp_audio):
                     os.remove(temp_audio)
+            if not node.nav_audio_asset:
+                self.warnings.append(f"Voix du titre « {display_name} » non générée : "
+                                     "l'élément restera muet dans les menus.")
         
         # Generate missing image
         if not node.image_asset and self.options.generate_missing_images:
@@ -386,7 +392,7 @@ class PackBuilder:
             # Choose node → action2 (N options: story children) with optionIndex=-1 (wheel)
             action_menu = self.story_gen.create_action()
             self.story_gen.link_node_to_action(choose_node, action_menu)
-            choose_node.ok_option_index = -1  # Wheel scroll mode for story selection
+            choose_node.ok_option_index = 0   # molette sur la première histoire (-1 = au hasard pour STUdio)
             
             # Process children into the menu action
             for child in root.children:
@@ -405,9 +411,14 @@ class PackBuilder:
             parent_menu_action: The action node that lists this node's siblings (used for home_transition)
             depth: Current depth
         """
-        if depth > 10:
+        # _build_node compte la profondeur à partir des enfants de la racine (0),
+        # _process_tree à partir de la racine : un nœud est ici d'un niveau moins
+        # profond. Au-delà de 9 ici (10 là-bas), ses médias ne sont pas convertis.
+        if depth > 9 or not self._has_content(node, depth):
+            # Chapitre vide, ou trop profond pour que ses histoires soient
+            # générées : il bloquerait la molette sur une liste vide.
             return
-        
+
         if node.is_folder:
             menu = self.story_gen.create_menu(
                 name=node.display_name,
@@ -426,7 +437,7 @@ class PackBuilder:
                     'wheel': True, 'ok': True, 'home': True,
                     'pause': False, 'autoplay': False
                 }
-                menu.ok_option_index = -1  # -1 = wheel selection mode
+                menu.ok_option_index = 0   # molette sur le premier élément (-1 = au hasard pour STUdio)
                 
                 # Dedicated action back to THIS menu, so children can return here
                 action_back_to_menu = self.story_gen.create_action([menu.uuid])
@@ -448,6 +459,15 @@ class PackBuilder:
             )
 
     
+    @classmethod
+    def _has_content(cls, node: TreeNode, depth: int) -> bool:
+        """Vrai si le nœud mène à au moins une histoire générée (profondeur ≤ 9 ici)."""
+        if depth > 9:
+            return False
+        if not node.is_folder:
+            return True
+        return any(cls._has_content(c, depth + 1) for c in node.children)
+
     def get_output_zip_path(self) -> str:
         """Get path to the generated ZIP file."""
         return self._session_manager.get_output_zip_path()

@@ -86,6 +86,7 @@ class OrgState:
     sig: str = ""            # identité de la source (cf. règle 1 en en-tête)
     sync_rev: int = 0        # incrémenté par les modifications faites côté Python
     last_nonce: Optional[int] = None  # dernière structure reçue (cf. règle 2)
+    root_meta: Dict[str, Any] = field(default_factory=dict)  # réglages du pack (couverture, voix d'accueil)
 
     # ── Lecture ──────────────────────────────────────────────────────────────
     def folder_by_id(self, fid: Optional[str]) -> Optional[OrgFolder]:
@@ -285,10 +286,26 @@ def split_by_meta(state: OrgState, meta_key: str, label: str = "") -> int:
 
 # ── Passage à l'arbre de génération ──────────────────────────────────────────
 
+def apply_overrides(node: Any, meta: Dict[str, Any]) -> Any:
+    """Reporte sur un `TreeNode` l'image et la voix choisies dans l'atelier.
+
+    `item_image` / `item_audio` sont des fichiers que `PackBuilder._process_tree`
+    convertit et qui priment sur les assets existants.
+    """
+    if node is None:
+        return None
+    if meta.get('image_path'):
+        node.item_image = meta['image_path']
+    if meta.get('voice_path'):
+        node.item_audio = meta['voice_path']
+    return node
+
+
 def build_children(
     state: OrgState,
     make_story: Callable[[OrgItem], Any],
     make_folder: Callable[[OrgFolder, List[OrgItem]], Any],
+    root: Any = None,
 ) -> List[Any]:
     """
     Traduit l'organiseur en enfants de la racine du pack (`TreeNode`), à
@@ -301,8 +318,20 @@ def build_children(
     Args:
         make_story: item → nœud histoire, ou None si inutilisable (audio manquant).
         make_folder: (dossier, items indicatifs) → nœud dossier vide, à remplir.
+        root: nœud racine du pack ; reçoit les réglages de `state.root_meta`.
     """
     seen: set = set()
+    _make_story = make_story
+    _make_folder = make_folder
+
+    def make_story(item):
+        return apply_overrides(_make_story(item), item.meta)
+
+    def make_folder(folder, hint):
+        return apply_overrides(_make_folder(folder, hint), folder.meta)
+
+    if root is not None:
+        apply_overrides(root, state.root_meta)
 
     def build_folder(folder: OrgFolder) -> Optional[Any]:
         if folder.id in seen:          # garde-fou : cycle éventuel
@@ -413,6 +442,7 @@ def render_organizer(
     height: int = 520,
     autosplit: Optional[List[Tuple[str, str, str]]] = None,
     item_noun: str = "histoire",
+    thumbs: Optional[Dict[str, str]] = None,
 ) -> OrgState:
     """
     Affiche l'explorateur de pack et retourne l'état à jour.
@@ -442,6 +472,7 @@ def render_organizer(
         signature=f"{state.sig}:{state.sync_rev}",
         height=height,
         item_noun=item_noun,
+        thumbs=thumbs or {},
         key=f"org_explorer_{ns}",
     )
 

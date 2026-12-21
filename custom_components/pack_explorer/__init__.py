@@ -56,6 +56,7 @@ def pack_explorer(
     signature: str = "",
     height: int = 540,
     item_noun: str = "histoire",
+    thumbs: Optional[Dict[str, str]] = None,
     key: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
@@ -69,6 +70,8 @@ def pack_explorer(
             en cours de l'utilisateur n'est jamais écrasé par un rerun.
         height: hauteur du cadre, en pixels.
         item_noun: nom des éléments, pour les libellés.
+        thumbs: miniatures {id: data URL}, mises à jour à chaque rerun sans
+            ré-initialiser le composant.
         key: clé Streamlit du composant.
 
     Returns:
@@ -81,6 +84,7 @@ def pack_explorer(
         signature=signature,
         height=height,
         itemNoun=item_noun,
+        thumbs=thumbs or {},
         key=key,
         default=None,
     )

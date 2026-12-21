@@ -55,7 +55,8 @@ from modules.audio_processor import is_ffmpeg_available
 from modules.utils import ensure_dir, clean_name
 from modules.tts_engine import get_tts_engine
 from modules.pack_builder import PackBuilder, BuildOptions, parse_folder_to_tree, TreeNode
-from ui.organizer import OrgItem, OrgFolder, OrgState, ROOT, build_children, init_state as org_init, reset_state as org_reset, render_organizer
+from ui.organizer import OrgItem, OrgFolder, OrgState, ROOT, build_children, get_state as get_org_state, init_state as org_init, reset_state as org_reset
+from ui.workspace import render_workspace
 from modules.zip_handler import extract_zip, get_zip_info
 from modules.rss_handler import parse_rss_feed, RssFeed, download_episode_audio
 from modules.story_generator import load_story_pack
@@ -281,7 +282,7 @@ def _prepare_lunii_pack(zip_bytes: bytes, filename: str):
         converter = LuniiPackConverter(zip_path=tmp_in, version="V2")
         result = converter.convert(output_path=out_path)
         if not result or not os.path.exists(result):
-            return None, None, "La conversion au format Lunii a échoué (voir les logs)."
+            return None, None, f"La conversion au format Lunii a échoué : {converter.last_error or 'erreur inconnue'}"
 
         with open(result, "rb") as f:
             lunii_bytes = f.read()
@@ -301,6 +302,13 @@ def _prepare_lunii_pack(zip_bytes: bytes, filename: str):
                 os.unlink(tmp_in)
             except OSError:
                 pass
+
+
+def forget_lunii_conversion():
+    """Le pack a changé : la conversion Lunii précédente ne lui correspond plus."""
+    st.session_state.lunii_conversion_complete = False
+    st.session_state.lunii_zip_data = None
+    st.session_state.lunii_zip_filename = None
 
 
 def init_session_state():
@@ -358,14 +366,6 @@ def render_options():
             value=False,
             key='add_delay',
             help="Ajoute 1 seconde de silence au début et à la fin"
-        )
-
-    with st.sidebar.expander("🧭 Navigation", expanded=False):
-        st.checkbox(
-            "Mode Nuit",
-            value=False,
-            key='night_mode',
-            help="Active les transitions entre histoires"
         )
 
     with st.sidebar.expander("🗣️ Synthèse vocale", expanded=False):
@@ -507,51 +507,21 @@ def render_file_upload():
     else:
         org_reset("files")
 
-    # Optional images
+    # Images en lot, associées par nom de fichier
     st.markdown("---")
-    st.markdown("#### 🖼️ Images (optionnel)")
+    st.markdown("#### 🖼️ Images en lot (facultatif)")
     st.caption(
-        "Pour associer une image à une histoire, nommez le fichier image exactement comme le fichier audio "
-        "correspondant, avec l'extension `.item.png`.\n\n"
-        "**Exemple :** pour `mon_histoire.mp3`, uploadez `mon_histoire.item.png`\n\n"
-        "Une image non associée à un fichier audio sera ignorée. "
-        "Vous pouvez aussi modifier les images après génération dans l'onglet **✏️ Modifier**."
+        "Une image qui porte le nom d'un fichier audio lui est associée : `mon_histoire.png` "
+        "(ou `mon_histoire.item.png`) pour `mon_histoire.mp3`. Vous pouvez aussi choisir "
+        "l'image de chaque élément, et celle de l'accueil du pack, dans l'atelier ci-dessous."
     )
-
     image_files = st.file_uploader(
-        "Images associées aux histoires (convention: nom_audio.item.png)",
+        "Images",
         type=['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp'],
         accept_multiple_files=True,
         key='image_files'
     )
 
-    if image_files:
-        st.info(f"📷 {len(image_files)} image(s) chargée(s)")
-        with st.expander("Voir les images chargées", expanded=False):
-            for img_f in image_files:
-                base = os.path.splitext(img_f.name)[0]
-                if img_f.name.endswith('.item.png') or img_f.name.endswith('.item.jpg'):
-                    st.success(f"  ✅ {img_f.name} → sera associée à `{base.replace('.item', '')}.mp3`")
-                else:
-                    st.warning(f"  ⚠️ {img_f.name} → ne sera pas associée (renommez en `{os.path.splitext(img_f.name)[0]}.item.png`)")
-
-    # Pack cover image
-    st.markdown("---")
-    st.markdown("#### 🎨 Image de couverture du pack (optionnel)")
-    st.caption("Cette image s'affiche sur l'écran de la Lunii à l'ouverture du pack.")
-    cover_image = st.file_uploader(
-        "Image de couverture",
-        type=['png', 'jpg', 'jpeg', 'bmp'],
-        key='cover_image_file'
-    )
-    if cover_image:
-        from PIL import Image as PILImage
-        img = PILImage.open(cover_image)
-        st.image(img, caption="Couverture", width=200)
-        # Store in session state for use during generation
-        st.session_state['pack_cover_image'] = cover_image
-
-    
     # Pack settings
     st.markdown("---")
     render_pack_settings(key_prefix="files")
@@ -570,7 +540,8 @@ def render_file_upload():
         ],
         signature=";".join(f"{f.name}:{f.size}" for f in audio_files),
     )
-    state = render_organizer("files", height=420)
+    _attach_named_images(get_org_state("files"), audio_files, image_files)
+    state = render_workspace("files", pack_title=st.session_state.pack_title)
 
     # Generate button
     st.markdown("---")
@@ -578,6 +549,32 @@ def render_file_upload():
     if st.button(f"🚀 Générer le pack ({n_kept} histoires)", type="primary",
                  use_container_width=True, key='gen_files', disabled=(n_kept == 0)):
         generate_pack_from_files(audio_files, image_files, state)
+
+
+def _attach_named_images(state, audio_files, image_files) -> None:
+    """Associe les images envoyées en lot aux histoires de même nom de fichier.
+
+    Une image déjà choisie dans l'atelier n'est pas remplacée.
+    """
+    if state is None or not image_files:
+        return
+    from ui.workspace import media_dir
+    import hashlib
+    by_base = {}
+    for img in image_files:
+        base = os.path.splitext(img.name)[0]
+        if base.endswith('.item'):
+            base = base[:-len('.item')]
+        data = img.getvalue()
+        path = os.path.join(media_dir(), f"named_{hashlib.sha1(data).hexdigest()[:16]}{os.path.splitext(img.name)[1].lower()}")
+        if not os.path.exists(path):
+            with open(path, 'wb') as f:
+                f.write(data)
+        by_base[base] = path
+    for item in state.items:
+        base = os.path.splitext(str(item.payload))[0]
+        if base in by_base and not item.meta.get('image_path'):
+            item.meta['image_path'] = by_base[base]
 
 
 def render_zip_upload():
@@ -649,7 +646,7 @@ def render_zip_upload():
             f"⚠️ {flattened} dossier(s) au-delà du 2e niveau ont été remontés : "
             "un pack se limite ici à chapitres et sous-chapitres."
         )
-    state = render_organizer("zip", height=420)
+    state = render_workspace("zip", pack_title=st.session_state.pack_title)
 
     # Generate button
     st.markdown("---")
@@ -823,8 +820,9 @@ def render_rss_input():
             key="rss_prefix_toggle",
         )
 
-        state = render_organizer(
+        state = render_workspace(
             "rss",
+            pack_title=st.session_state.get('pack_title') or feed.title,
             autosplit=[("📅 Par saison", "season", "Saison"),
                        ("🗓 Par année", "year", "")],
             item_noun="épisode",
@@ -929,43 +927,23 @@ def generate_pack_from_files(audio_files, image_files, state: OrgState):
                 f.write(audio.getbuffer())
             audio_paths[audio.name] = path
 
-        # Images associées, par convention « nom_audio.item.png »
-        item_images = {}
-        for img in (image_files or []):
-            path = os.path.join(input_folder, img.name)
-            with open(path, 'wb') as f:
-                f.write(img.getbuffer())
-            base, ext = os.path.splitext(img.name)
-            if base.endswith('.item'):
-                item_images[base[:-len('.item')]] = path
-
-        # Save pack cover image if provided
-        cover_image_path = None
-        cover_file = st.session_state.get('pack_cover_image')
-        if cover_file:
-            cover_image_path = os.path.join(session.session.input_dir, f"_cover_{cover_file.name}")
-            with open(cover_image_path, 'wb') as f:
-                f.write(cover_file.getbuffer())
 
     # ── Arbre construit depuis l'organiseur ──────────────────────────────────
     root = TreeNode(
         name=st.session_state.pack_title,
         path=input_folder,
         is_folder=True,
-        item_image=cover_image_path  # Pack cover image (entrypoint node)
     )
 
     def make_story_node(item):
         path = audio_paths.get(item.payload)
         if not path:
             return None
-        base = os.path.splitext(item.payload)[0]
         return TreeNode(
             name=clean_name(item.title),
             path=path,
             is_folder=False,
             audio_file=path,
-            item_image=item_images.get(base),
         )
 
     def make_folder_node(folder, _hint_items):
@@ -973,7 +951,7 @@ def generate_pack_from_files(audio_files, image_files, state: OrgState):
                         path=os.path.join(input_folder, clean_name(folder.name)),
                         is_folder=True)
 
-    root.children.extend(build_children(state, make_story_node, make_folder_node))
+    root.children.extend(build_children(state, make_story_node, make_folder_node, root=root))
 
     if not root.children:
         st.error("❌ Aucune histoire à inclure dans le pack")
@@ -999,6 +977,7 @@ def generate_pack_from_files(audio_files, image_files, state: OrgState):
     options.progress_callback = update_progress
     
     # Build pack
+    get_session_manager().clear_output()  # pas de reste du pack précédent
     builder = PackBuilder(options)
     
     if builder.build_from_tree(root):
@@ -1006,11 +985,13 @@ def generate_pack_from_files(audio_files, image_files, state: OrgState):
         
         zip_path = builder.get_output_zip_path()
         st.session_state.generation_complete = True
+        st.session_state.build_warnings = builder.warnings
         st.session_state.output_zip_path = zip_path
         
         # Store ZIP data for persistence across tabs
         with open(zip_path, 'rb') as f:
             st.session_state.output_zip_data = f.read()
+        forget_lunii_conversion()
         st.session_state.output_pack_filename = os.path.basename(zip_path)
         
         # Track pack generation event
@@ -1052,7 +1033,7 @@ def generate_pack_from_zip(tree: TreeNode, state: OrgState):
 
     root = TreeNode(name=st.session_state.pack_title, path=tree.path, is_folder=True,
                     item_audio=tree.item_audio, item_image=tree.item_image)
-    root.children.extend(build_children(state, make_story_node, make_folder_node))
+    root.children.extend(build_children(state, make_story_node, make_folder_node, root=root))
 
     if not root.children:
         st.error("❌ Aucune histoire à inclure dans le pack")
@@ -1079,6 +1060,7 @@ def generate_pack_from_zip(tree: TreeNode, state: OrgState):
     options.progress_callback = update_progress
     
     # Build pack
+    get_session_manager().clear_output()  # pas de reste du pack précédent
     builder = PackBuilder(options)
     
     if builder.build_from_tree(tree):
@@ -1086,11 +1068,13 @@ def generate_pack_from_zip(tree: TreeNode, state: OrgState):
         
         zip_path = builder.get_output_zip_path()
         st.session_state.generation_complete = True
+        st.session_state.build_warnings = builder.warnings
         st.session_state.output_zip_path = zip_path
         
         # Store ZIP data for persistence across tabs
         with open(zip_path, 'rb') as f:
             st.session_state.output_zip_data = f.read()
+        forget_lunii_conversion()
         st.session_state.output_pack_filename = os.path.basename(zip_path)
         
         # Track pack generation event
@@ -1192,7 +1176,7 @@ def generate_pack_from_rss(feed: RssFeed, state: OrgState):
         ensure_dir(path)
         return TreeNode(name=folder.name, path=path, is_folder=True, item_image=image)
 
-    root.children.extend(build_children(state, make_story_node, make_folder_node))
+    root.children.extend(build_children(state, make_story_node, make_folder_node, root=root))
 
     if not root.children:
         st.error("❌ Aucun épisode n'a pu être téléchargé")
@@ -1218,6 +1202,7 @@ def generate_pack_from_rss(feed: RssFeed, state: OrgState):
     
     # ── Generate pack ─────────────────────────────────────────────────────────
     update_progress(len(eps_to_download) + 3, "Génération du pack...")
+    get_session_manager().clear_output()  # pas de reste du pack précédent
     builder = PackBuilder(options)
     
     if builder.build_from_tree(root):
@@ -1225,10 +1210,12 @@ def generate_pack_from_rss(feed: RssFeed, state: OrgState):
         
         zip_path = builder.get_output_zip_path()
         st.session_state.generation_complete = True
+        st.session_state.build_warnings = builder.warnings
         st.session_state.output_zip_path = zip_path
         
         with open(zip_path, 'rb') as f:
             st.session_state.output_zip_data = f.read()
+        forget_lunii_conversion()
         st.session_state.output_pack_filename = f"{clean_name(feed.title)}_pack.zip"
         
         # Track pack generation event
@@ -1363,7 +1350,7 @@ def _run_lunii_conversion():
             
             st.rerun()
         else:
-            st.error("❌ La conversion a échoué. Vérifiez les logs pour plus de détails.")
+            st.error(f"❌ La conversion a échoué : {converter.last_error or 'erreur inconnue'}")
             
     except Exception as e:
         st.error(f"❌ Erreur: {e}")
@@ -1554,6 +1541,10 @@ def render_create_flow():
         render_input_tabs()
 
     if pack_ready:
+        warnings = st.session_state.get('build_warnings') or []
+        if warnings:
+            st.warning("Le pack a été généré avec des manques :\n\n" + "\n".join(f"- {w}" for w in warnings[:10])
+                       + (f"\n- … et {len(warnings) - 10} autre(s)" if len(warnings) > 10 else ""))
         # === SECTION 2: Aperçu & Vérification ===
         with st.expander("👁️ 2. Aperçu & Vérification", expanded=True):
             render_simulator_tab()

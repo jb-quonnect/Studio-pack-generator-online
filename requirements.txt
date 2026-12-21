@@ -1,6 +1,6 @@
 # Studio Pack Generator Online Dependencies
 
-streamlit>=1.30.0
+streamlit>=1.40.0     # st.audio_input (enregistrement de la voix des titres)
 feedparser>=6.0.10
 Pillow>=10.0.0
 requests>=2.31.0

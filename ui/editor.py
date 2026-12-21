@@ -18,9 +18,9 @@ from typing import List, Optional, Tuple
 import streamlit as st
 
 from modules.story_generator import StoryPack, StageNode
-from ui.image_editor import render_image_editor
+from ui.workspace import render_workspace
 from ui.organizer import (
-    OrgFolder, OrgItem, OrgState, ROOT, init_state as org_init, render_organizer,
+    OrgFolder, OrgItem, OrgState, ROOT, init_state as org_init,
 )
 
 NS = "pack"  # espace de noms de l'organiseur pour le pack généré
@@ -130,15 +130,10 @@ def _org_to_tree(state: OrgState, entrypoint: Optional[StageNode], title: str):
     if entrypoint is not None:
         root.image_asset = _asset_name(entrypoint.image)
         root.nav_audio_asset = _asset_name(entrypoint.audio)
-    cover = st.session_state.get('editor_pending_cover')
-    if cover:
-        root.image_asset = cover
 
-    root.children.extend(build_children(state, make_story, make_folder))
+    root.children.extend(build_children(state, make_story, make_folder, root=root))
     return root
 
-
-# ── Images ───────────────────────────────────────────────────────────────────
 
 # ── Écran principal ──────────────────────────────────────────────────────────
 
@@ -164,65 +159,21 @@ def render_pack_editor(pack: StoryPack, story_json_path: str):
         stamp = os.path.getmtime(story_json_path)
     except OSError:
         stamp = 0
-    org_init(NS, items, folders, signature=f"{stamp}:{len(pack.stage_nodes)}")
+    state = org_init(NS, items, folders, signature=f"{stamp}:{len(pack.stage_nodes)}")
+    if entrypoint is not None and 'image' not in state.root_meta:
+        state.root_meta['image'] = _asset_name(entrypoint.image)
 
     st.markdown("### ✏️ Modifier le pack")
     flash = st.session_state.pop('editor_flash', None)
     if flash:
         st.success(flash)
     st.caption(
-        "Renommez, réordonnez, déplacez ou écartez les histoires, puis cliquez sur "
-        "**Appliquer** : le pack est reconstruit et le ZIP mis à jour."
+        "Renommez, réordonnez, déplacez ou écartez les histoires ; changez une image ou "
+        "une voix dans le panneau de droite. Cliquez ensuite sur **Appliquer** : le pack "
+        "est reconstruit et le ZIP mis à jour."
     )
 
-    # ── Couverture ───────────────────────────────────────────────────────────
-    col_cover, col_btn = st.columns([5, 1])
-    with col_cover:
-        pending = st.session_state.get('editor_pending_cover')
-        st.markdown(f"📦 **{pack.title}** *(couverture du pack)*"
-                    + (" — image modifiée" if pending else ""))
-    with col_btn:
-        if st.button("🖼️", key="edit_cover_img", help="Modifier l'image de couverture"):
-            st.session_state.editing_image_uuid = "__cover__"
-            st.rerun()
-
-    state = render_organizer(NS, height=460)
-
-    # ── Image de l'histoire ou du chapitre sélectionné ───────────────────────
-    selected = [o for o in list(state.items) + list(state.folders) if o.id in state.selected]
-    if len(selected) == 1:
-        label = selected[0].title if isinstance(selected[0], OrgItem) else selected[0].name
-        kind = "l'histoire" if isinstance(selected[0], OrgItem) else "du chapitre"
-        if st.button(f"🖼️ Modifier l'image {kind} « {label} »", key="edit_item_img"):
-            st.session_state.editing_image_uuid = selected[0].id
-            st.rerun()
-    elif state.selected:
-        st.caption("🖼️ Sélectionnez une seule histoire ou un seul chapitre pour en modifier l'image.")
-
-    def close_editor():
-        st.session_state.editing_image_uuid = None
-
-    editing = st.session_state.get('editing_image_uuid')
-    if editing:
-        st.markdown("---")
-        if editing == "__cover__":
-            def apply_cover(asset):
-                st.session_state.editor_pending_cover = asset
-            render_image_editor("cover", pack.title, assets_dir,
-                                st.session_state.get('editor_pending_cover')
-                                or _asset_name(entrypoint.image if entrypoint else None),
-                                apply_cover, close_editor)
-        else:
-            target = next((o for o in list(state.items) + list(state.folders) if o.id == editing), None)
-            if target is None:
-                close_editor()
-                st.rerun()
-            else:
-                def apply_target(asset, obj=target):
-                    obj.meta['image'] = asset
-                label = target.title if isinstance(target, OrgItem) else target.name
-                render_image_editor(target.id, label, assets_dir,
-                                    target.meta.get('image'), apply_target, close_editor)
+    state = render_workspace(NS, pack_title=pack.title, assets_dir=assets_dir)
 
     # ── Application ──────────────────────────────────────────────────────────
     st.markdown("---")
@@ -267,13 +218,12 @@ def apply_changes(state: OrgState, pack: StoryPack, entrypoint: Optional[StageNo
     if not builder.build_from_tree(root):
         st.error("❌ Erreur lors de la reconstruction du pack")
         return
+    st.session_state.build_warnings = builder.warnings
 
     removed = _prune_unused_assets(output_dir)
     regenerate_pack_zip(output_dir)
 
     progress.progress(1.0, text="Terminé !")
-    st.session_state.editor_pending_cover = None
-    st.session_state.editing_image_uuid = None
     # Le message est affiché après le rerun, qui recharge le story.json régénéré
     st.session_state.editor_flash = (
         f"✅ Pack mis à jour ({len(state.kept)} histoires"
@@ -333,3 +283,5 @@ def regenerate_pack_zip(output_dir: str):
         with open(zip_path, 'rb') as f:
             st.session_state.output_zip_data = f.read()
         st.session_state.output_pack_filename = os.path.basename(zip_path)
+        st.session_state.lunii_conversion_complete = False
+        st.session_state.lunii_zip_data = None

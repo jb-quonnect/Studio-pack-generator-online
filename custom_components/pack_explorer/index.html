@@ -69,6 +69,7 @@
   .px-row.px-cursor { outline: 1px dashed rgba(255,255,255,.55); outline-offset: -2px; }
   .px-row.px-dropped .px-title { text-decoration: line-through; opacity: .55; }
   .px-ico { flex: 0 0 18px; text-align: center; }
+  .px-thumb { flex: 0 0 32px; width: 32px; height: 24px; object-fit: cover; border-radius: 3px; background: #000; }
   .px-pos { flex: 0 0 34px; font-size: 11px; opacity: .45; text-align: right; }
   .px-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .px-path { flex: 0 0 auto; font-size: 11px; opacity: .5; max-width: 38%; overflow: hidden;
@@ -147,6 +148,7 @@
     sig: null,
     height: 540,
     itemNoun: "histoire",
+    thumbs: {},         // {id: data URL} — miniatures envoyées par Python
   };
 
   const norm = (f) => (f === null || f === undefined ? ROOT : f);
@@ -671,6 +673,12 @@
     // ── Liste ──
     const list = document.createElement("div");
     list.className = "px-pane px-list";
+    // Clic dans le vide : plus rien de sélectionné (l'atelier affiche alors le pack)
+    list.addEventListener("click", (ev) => {
+      if (ev.target !== list || !S.selected.size) return;
+      S.selected.clear(); S.cursor = null; S.anchor = null;
+      render(); syncSelectionSoon();
+    });
     const lh = document.createElement("div");
     lh.className = "px-pane-head";
     if (S.filter) {
@@ -700,7 +708,8 @@
       el.dataset.rid = id;
       el.draggable = true;
       el.innerHTML =
-        `<span class="px-ico">${isFolder ? "📁" : "🎵"}</span>` +
+        (S.thumbs[id] ? `<img class="px-thumb" src="${S.thumbs[id]}" alt="">`
+                      : `<span class="px-ico">${isFolder ? "📁" : "🎵"}</span>`) +
         `<span class="px-pos">${isFolder ? "" : (order.get(id) || "")}</span>` +
         `<span class="px-title">${escapeHtml(isFolder ? r.obj.name : r.obj.title)}</span>` +
         (r.path ? `<span class="px-path">${escapeHtml(r.path)}</span>` : "") +
@@ -951,6 +960,7 @@
     const a = ev.data.args || {};
     S.height = a.height || 540;
     S.itemNoun = a.itemNoun || "histoire";
+    S.thumbs = a.thumbs || {};
 
     // Ré-initialisation seulement si la source a changé : sinon un simple rerun
     // Streamlit écraserait le travail en cours de l'utilisateur.
@@ -962,14 +972,20 @@
         folder: i.folder === undefined ? null : i.folder,
         duration: i.duration,
       }));
-      S.selected.clear();
+      // Les vues (dossier ouvert, sélection, dépliage) sont conservées si leurs
+      // éléments existent encore : une resynchronisation demandée par Python
+      // (titre changé dans l'atelier, découpage par saison) ne doit pas perdre
+      // la place de l'utilisateur. Une nouvelle source n'a aucun id en commun.
+      const ids = new Set([...S.folders.map((f) => f.id), ...S.items.map((i) => i.id)]);
+      const keep = (id) => id === ROOT || ids.has(id);
+      for (const id of [...S.selected]) if (!keep(id)) S.selected.delete(id);
+      S.expanded = new Set([ROOT, ...[...S.expanded].filter(keep)]);
+      if (!keep(S.current)) S.current = ROOT;
+      if (S.cursor && !keep(S.cursor)) S.cursor = null;
+      if (S.anchor && !keep(S.anchor)) S.anchor = null;
       S.clipboard = null;
       S.undo = [];
-      S.filter = "";
-      S.current = ROOT;
-      S.cursor = null;
-      S.anchor = null;
-      S.expanded = new Set([ROOT]);
+      if (!S.selected.size) S.filter = "";
     }
     render();
   });

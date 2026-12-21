@@ -153,11 +153,124 @@
     }
 
     function v2GenerateBt(riEncrypted, specificKey) {
-        // BT must be exactly 64 bytes — pad RI input to 64 if shorter
-        const block = new Uint8Array(64);
-        const copyLen = Math.min(64, riEncrypted.length);
-        block.set(riEncrypted.subarray(0, copyLen));
-        return encryptXxtea(block, specificKey);
+        // bt = XXTEA(min(64, taille) premiers octets du ri chiffré, clé de l'appareil),
+        // sans rembourrage : comme STUdio, lunii-admin-web et Lunii.QT. Un ri de
+        // moins de 64 octets (pack de 1 à 3 histoires) donne un bt plus court.
+        return encryptXxtea(riEncrypted.slice(0, Math.min(64, riEncrypted.length)), specificKey);
+    }
+
+    function decryptFirstBlockV2(data) {
+        const n = Math.min(512, data.length);
+        const out = new Uint8Array(data);
+        out.set(decryptXxtea(data.subarray(0, n), V2_COMMON_KEY).subarray(0, n));
+        return out;
+    }
+
+    // ─── V3 (AES-CBC) ────────────────────────────────────────────────────────
+    // Méthode publiée par Lunii.QT, validée le 21/12/2026 sur une V3 en firmware
+    // 3.3.4 (.md v7). Détails : docs/LUNII-FORMAT.md §3. Le serveur produit le
+    // pack chiffré pour la V2 ; on le rechiffre ici, fichier par fichier.
+
+    function inv32(bytes) {
+        const out = new Uint8Array(bytes.length);
+        for (let i = 0; i < bytes.length; i += 4) {
+            for (let j = 0; j < 4; j++) out[i + j] = bytes[i + 3 - j];
+        }
+        return out;
+    }
+
+    function concatBytes(...parts) {
+        const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+        let k = 0;
+        for (const p of parts) { out.set(p, k); k += p.length; }
+        return out;
+    }
+
+    /** Clé, IV et fichier bt d'une V3, selon la version de son .md. */
+    function v3Keys(mdBytes) {
+        const view = new DataView(mdBytes.buffer, mdBytes.byteOffset, mdBytes.byteLength);
+        const mdVersion = view.getUint16(0, true);
+        if (mdBytes.length < 0x60) throw new Error('Fichier .md trop court');
+        let serial = '';
+        for (let i = 0x1A; i < 0x1A + 14; i++) serial += String.fromCharCode(mdBytes[i]);
+        serial = serial.toLowerCase();
+        if (!/^[0-9a-f]{14}$/.test(serial)) throw new Error('Numéro de série illisible dans le fichier .md');
+        const ascii = (str) => Uint8Array.from(str, (c) => c.charCodeAt(0));
+        if (mdVersion === 6) {
+            return {
+                key: inv32(concatBytes(ascii(serial), new Uint8Array(2))),
+                iv: inv32(concatBytes(new Uint8Array(8), ascii(serial.slice(0, 8)))),
+                bt: mdBytes.slice(0x40, 0x60),
+            };
+        }
+        if (mdVersion === 7) {
+            return {
+                key: inv32(mdBytes.slice(0x40, 0x50)),
+                iv: inv32(mdBytes.slice(0x50, 0x60)),
+                bt: concatBytes(ascii(serial), new Uint8Array(10), ascii(serial.slice(0, 8))),
+            };
+        }
+        throw new Error(`Lunii V3 avec un fichier .md en version ${mdVersion} : non pris en charge`);
+    }
+
+    /** AES-128-CBC sur les 512 premiers octets ; un fichier plus court est
+     *  complété par des zéros jusqu'à un multiple de 16, zéros conservés. */
+    async function encryptFirstBlockV3(data, keys) {
+        let n = Math.min(512, data.length);
+        let buf = data;
+        if (n % 16) {
+            const pad = 16 - (n % 16);
+            buf = concatBytes(data, new Uint8Array(pad));
+            n += pad;
+        }
+        if (!keys.cryptoKey) {
+            keys.cryptoKey = await crypto.subtle.importKey('raw', keys.key, { name: 'AES-CBC' }, false, ['encrypt']);
+        }
+        // WebCrypto ajoute un rembourrage PKCS7 : en CBC, les n premiers octets
+        // du résultat ne dépendent pas de ce bloc final, on le retire.
+        const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: keys.iv }, keys.cryptoKey, buf.subarray(0, n)));
+        const out = new Uint8Array(buf);
+        out.set(enc.subarray(0, n));
+        return out;
+    }
+
+    const RI_TEXT = /^[0-9A-Za-z\\/]{12}/;
+    function looksLikeIndex(bytes) {
+        return RI_TEXT.test(String.fromCharCode(...bytes.subarray(0, 12)));
+    }
+
+    /** Forme du pack dans le ZIP : 'v2' (premier bloc chiffré XXTEA) ou 'plain'. */
+    function detectPackForm(riBytes) {
+        if (looksLikeIndex(decryptFirstBlockV2(riBytes))) return 'v2';
+        if (looksLikeIndex(riBytes)) return 'plain';
+        throw new Error('Pack illisible : chiffrement inconnu (pack déjà chiffré pour un autre appareil ?)');
+    }
+
+    const V3_CIPHERED = /^(li|ri|si|rf\/.+|sf\/.+)$/;
+
+    /** Convertit un fichier du pack (forme V2 ou en clair) en forme V3. */
+    async function convertFileForV3(relativePath, data, form, keys) {
+        if (relativePath === 'ni') {
+            const out = new Uint8Array(data);
+            out[24] = 0;   // marqueur « pack d'usine » : 0 obligatoire sur V3 (firmware 3.3.x)
+            return out;
+        }
+        if (!V3_CIPHERED.test(relativePath)) return data;
+        const plain = form === 'v2' ? decryptFirstBlockV2(data) : data;
+        return encryptFirstBlockV3(plain, keys);
+    }
+
+    const V3_TITLES_KEY = 'spgo_lunii_titles';
+    function rememberTitle(uuid, title) {
+        try {
+            const all = JSON.parse(localStorage.getItem(V3_TITLES_KEY) || '{}');
+            all[uuid] = title;
+            localStorage.setItem(V3_TITLES_KEY, JSON.stringify(all));
+        } catch { /* stockage indisponible */ }
+    }
+    function recallTitle(uuid) {
+        try { return JSON.parse(localStorage.getItem(V3_TITLES_KEY) || '{}')[uuid] || null; }
+        catch { return null; }
     }
 
     // ─── UUID Utilities ──────────────────────────────────────────────────────
@@ -221,7 +334,7 @@
 
     function parseSimpleYaml(text) {
         const result = {};
-        for (const line of text.split('\n')) {
+        for (const line of text.split(/\r?\n/)) {
             const match = line.match(/^(\w+):\s*(.*)$/);
             if (match) {
                 result[match[1]] = match[2].replace(/^["']|["']$/g, '');
@@ -235,10 +348,10 @@
     function getDeviceModel(mdBytes) {
         const view = new DataView(mdBytes.buffer, mdBytes.byteOffset, mdBytes.byteLength);
         const version = view.getUint16(0, true);
-        if (version === 1) return '1';
-        if (version === 3) return '2';
+        // .md 1 à 5 : V1/V2 (XXTEA, comme Lunii.QT) ; 6 et 7 : V3 (AES)
+        if (version >= 1 && version <= 5) return version === 1 ? '1' : '2';
         if (version === 6 || version === 7) return '3';
-        throw new Error(`Version appareil inconnue: ${version}`);
+        throw new Error(`Modèle de Lunii inconnu (fichier .md en version ${version})`);
     }
 
     function getDeviceInfoV2(mdBytes) {
@@ -269,27 +382,27 @@
         const fw = new TextDecoder().decode(mdBytes.slice(2, 8)).replace(/\0/g, '').trim();
         const serialRaw = new TextDecoder().decode(mdBytes.slice(26, 40)).replace(/\0/g, '');
         const serialDigits = serialRaw.match(/\d+/)?.[0] ?? '';
+        let keys = null, keysError = null;
+        try { keys = v3Keys(mdBytes); } catch (e) { keysError = e.message; }
         return {
             version: 'V3',
             firmwareVersion: fw,
             serialNumber: serialDigits.padStart(14, '0'),
-            mdVersion
+            mdVersion,
+            keys,
+            keysError
         };
     }
 
     async function detectDevice(handle) {
+        let mdBytes;
         try {
-            const mdHandle = await handle.getFileHandle('.md');
-            const mdBytes = await readFileAsBytes(mdHandle);
-            const model = getDeviceModel(mdBytes);
-            if (model === '1' || model === '2') {
-                return getDeviceInfoV2(mdBytes);
-            } else {
-                return getDeviceInfoV3(mdBytes);
-            }
+            mdBytes = await readFileAsBytes(await handle.getFileHandle('.md'));
         } catch (e) {
             throw new Error('Fichier .md non trouvé — ce dossier n\'est pas un appareil Lunii valide');
         }
+        const model = getDeviceModel(mdBytes);
+        return (model === '1' || model === '2') ? getDeviceInfoV2(mdBytes) : getDeviceInfoV3(mdBytes);
     }
 
     // ─── Pack Index Management (.pi file) ────────────────────────────────────
@@ -332,6 +445,9 @@
                 if (parsed.title) return parsed;
             }
         } catch { /* no md or binary */ }
+        // Packs installés sur une V3 : titre gardé dans le navigateur
+        const remembered = recallTitle(uuid);
+        if (remembered) return { title: remembered };
         // Try 'title.txt' fallback (also written by our app)
         try {
             const titleHandle = await getFileHandle(handle, `.content/${ref}/title.txt`);
@@ -502,6 +618,16 @@
                 packTitle = metadata.title || packTitle;
             }
 
+            if (!packUuid) {
+                throw new Error('ZIP invalide : identifiant du pack introuvable (fichier md). Le pack serait invisible sur la Lunii.');
+            }
+            const isV3 = deviceInfo.version === 'V3';
+            if (isV3 && !deviceInfo.keys) throw new Error(deviceInfo.keysError || 'Clés de la Lunii V3 introuvables');
+            const riEntry = contentEntries.find(e => e.endsWith(`/${packRef}/ri`));
+            if (!riEntry) throw new Error('ZIP invalide: fichier ri absent');
+            const riBytes = new Uint8Array(await zip.files[entries[normalizedEntries.indexOf(riEntry)]].async('arraybuffer'));
+            const packForm = detectPackForm(riBytes);
+
             updateInstallStatus(`Installation de "${packTitle}"...`);
 
             // Copy files to device
@@ -517,13 +643,21 @@
                 const relativePath = entry.split(`${packRef}/`).slice(1).join(`${packRef}/`);
                 if (!relativePath) continue;
 
-                // Skip BT from ZIP — we'll generate it ourselves
-                if (relativePath === 'bt') {
+                // Skip BT from ZIP — we'll generate it ourselves.
+                // Sur V3, pas de fichier md YAML dans le pack : absent des packs
+                // officiels et de ceux de Lunii.QT, il n'a pas été validé sur l'appareil.
+                if (relativePath === 'bt' || (isV3 && relativePath === 'md')) {
                     count++;
                     continue;
                 }
 
-                const data = await zip.files[origEntry].async('arraybuffer');
+                let data = await zip.files[origEntry].async('arraybuffer');
+                if (isV3) {
+                    data = await convertFileForV3(relativePath, new Uint8Array(data), packForm, deviceInfo.keys);
+                } else if (packForm === 'plain' && V3_CIPHERED.test(relativePath)) {
+                    // pack en clair (forme bibliothèque) : chiffrement V2 du premier bloc
+                    data = encryptFirstBlock(new Uint8Array(data), (b) => encryptXxtea(b, V2_COMMON_KEY));
+                }
 
                 // Capture the RI data for BT generation
                 if (relativePath === 'ri') {
@@ -544,19 +678,13 @@
                 const btBinary = v2GenerateBt(riData, deviceInfo.specificKey);
                 await writeFile(packDir, 'bt', btBinary, true);
                 console.log('BT generated:', btBinary.length, 'bytes');
-            } else if (deviceInfo.version === 'V3') {
-                // V3: read existing bt from device and copy it
-                try {
-                    const deviceBtHandle = await deviceHandle.getFileHandle('.bt');
-                    const deviceBt = await readFileAsBytes(deviceBtHandle);
-                    await writeFile(packDir, 'bt', deviceBt, true);
-                } catch (e) {
-                    console.warn('V3 BT not found, skipping:', e);
-                }
+            } else if (isV3) {
+                await writeFile(packDir, 'bt', deviceInfo.keys.bt, true);
+                if (packUuid && packTitle !== 'Pack installé') rememberTitle(packUuid, packTitle);
             }
 
             // Write YAML metadata for our app's manager (so titles show up on reload)
-            if (packTitle && packTitle !== 'Pack installé') {
+            if (!isV3 && packTitle && packTitle !== 'Pack installé') {
                 const yamlLines = [
                     `title: ${packTitle}`,
                     `uuid: ${packUuid || ''}`,
@@ -822,7 +950,10 @@
         showDetails: showDetails,
         handleFile: handleFileSelect,
         installPrepared: installPrepared,
-        init: renderUI
+        init: renderUI,
+        // Fonctions pures exposées pour les tests (scripts Node)
+        _internals: { v3Keys, convertFileForV3, detectPackForm, decryptFirstBlockV2,
+                      encryptXxtea, decryptXxtea, v2ComputeSpecificKey, v2GenerateBt }
     };
 
     // Auto-init

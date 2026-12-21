@@ -68,9 +68,28 @@ class SessionManager:
     @property
     def session(self) -> SessionState:
         """Get current session, creating one if needed."""
-        if self._session is None:
+        if self._session is None or not os.path.isdir(self._session.temp_dir):
             self.create_session()
+        self._touch()
         return self._session
+
+    def _touch(self) -> None:
+        """Marque le dossier comme utilisé (cf. purge_stale_sessions)."""
+        import time
+        now = time.time()
+        if now - getattr(self, "_last_touch", 0) > 60:
+            try:
+                os.utime(self._base_temp_dir, None)
+            except OSError:
+                pass
+            self._last_touch = now
+
+    def clear_output(self) -> None:
+        """Vide le dossier de sortie avant une nouvelle génération : sinon les
+        fichiers du pack précédent se retrouvent dans le ZIP du suivant."""
+        out = self.session.output_dir
+        shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(self.session.assets_dir, exist_ok=True)
     
     def create_session(self) -> SessionState:
         """
@@ -82,6 +101,7 @@ class SessionManager:
         # Clean up any existing session
         if self._session is not None:
             self.cleanup_session()
+        self._session = None
         
         # Create base temp directory
         self._base_temp_dir = tempfile.mkdtemp(prefix="spg_")
@@ -145,32 +165,77 @@ class SessionManager:
         return os.path.join(self.session.temp_dir, f"{safe_title}.zip")
 
 
-# Global session manager instance
-_session_manager: Optional[SessionManager] = None
+# ── Un gestionnaire par visiteur ─────────────────────────────────────────────
+# Le gestionnaire vit dans st.session_state : chaque onglet de navigateur a son
+# propre dossier de travail. Hors de Streamlit (scripts, tests), on retombe sur
+# une instance globale au processus.
+
+_STATE_KEY = "_spgo_session_manager"
+_STALE_AFTER_S = 6 * 3600   # dossiers de sessions terminées effacés après 6 h
+_global_manager: Optional["SessionManager"] = None
+
+
+def _streamlit_state():
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        if get_script_run_ctx() is None:
+            return None
+        import streamlit as st
+        return st.session_state
+    except Exception:
+        return None
+
+
+def purge_stale_sessions(max_age_s: int = _STALE_AFTER_S) -> int:
+    """Efface les dossiers spg_* que plus aucune session n'a touchés depuis max_age_s."""
+    import time
+    base = tempfile.gettempdir()
+    now, removed = time.time(), 0
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return 0
+    for name in names:
+        if not name.startswith("spg_"):
+            continue
+        path = os.path.join(base, name)
+        try:
+            if os.path.isdir(path) and now - os.path.getmtime(path) > max_age_s:
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        except OSError:
+            continue
+    if removed:
+        logger.info(f"Purged {removed} stale session folder(s)")
+    return removed
 
 
 def get_session_manager() -> SessionManager:
-    """
-    Get the global session manager instance.
-    
-    Returns:
-        SessionManager singleton
-    """
-    global _session_manager
-    if _session_manager is None:
-        _session_manager = SessionManager()
-    return _session_manager
+    """Gestionnaire du visiteur courant (ou global hors Streamlit)."""
+    global _global_manager
+    state = _streamlit_state()
+    if state is not None:
+        manager = state.get(_STATE_KEY)
+        if manager is None:
+            manager = SessionManager()
+            state[_STATE_KEY] = manager
+        return manager
+    if _global_manager is None:
+        _global_manager = SessionManager()
+    return _global_manager
 
 
 def reset_session_manager() -> SessionManager:
-    """
-    Reset the global session manager (cleanup and create new).
-    
-    Returns:
-        New SessionManager instance
-    """
-    global _session_manager
-    if _session_manager is not None:
-        _session_manager.cleanup_session()
-    _session_manager = SessionManager()
-    return _session_manager
+    """Remplace le gestionnaire du visiteur courant par un neuf (dossier vide)."""
+    global _global_manager
+    purge_stale_sessions()
+    state = _streamlit_state()
+    old = state.get(_STATE_KEY) if state is not None else _global_manager
+    if old is not None:
+        old.cleanup_session()
+    manager = SessionManager()
+    if state is not None:
+        state[_STATE_KEY] = manager
+    else:
+        _global_manager = manager
+    return manager
