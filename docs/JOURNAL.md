@@ -22,4 +22,10 @@ Les tickets #91 et #94 de Lunii.QT (novembre 2026) décrivent le même cas : sur
 
 JB a confirmé le build pack Dockerfile et le bon fonctionnement d'Umami dans leurs tableaux de bord. Il a validé l'inventaire des fonctions, en gardant l'import de dossier zippé. Retirés et poussés en production (commit `4a9c3b3`) : l'onglet Extraction, le sélecteur basique/expert, le diagnostic affiché, le choix V2/V3 avec saisie de clés AES, `ui/lucide_icons.py` et environ 35 fonctions sans appel, ainsi que `pandas` et `pydub` des dépendances. Testé en local : les trois écrans s'affichent sans erreur et tous les modules s'importent. La mention légale ne prétend plus que les fichiers sont supprimés après la génération.
 
+**Fin de journée.** Second pack de test installé sur la Lunii V3 avec l'accord de JB : dossier `.content/1479FCC3` (29 fichiers, sans le fichier `md` de métadonnées, absent des packs officiels et de ceux de Lunii.QT) et UUID ajouté au `.pi` après celui du pack offert. Copie de l'ancien `.pi` dans le dossier de travail de Claude. Pour annuler : supprimer le dossier et ramener `.pi` à ses 16 premiers octets. Résultat de lecture en attente.
+
+Licence : PolyForm Noncommercial 1.0.0 au nom du pseudo « jbq » (fichier `LICENSE`), mention MIT de jersou recopiée dans `LICENSES.md`. JB garde le dépôt sous son compte actuel pour l'instant.
+
+Éditeur d'images gardé et amélioré. Défaut trouvé au passage : l'image Docker n'installait aucune police, donc toutes les vignettes de titre générées en production avaient un texte de 10 px. Ajout de `fonts-dejavu-core` et d'un repli à la bonne taille. Le texte des vignettes s'ajuste désormais à l'image ; l'éditeur couvre aussi les chapitres, montre le rendu en 16 gris de la Lunii, avertit quand texte et fond se confondent, respecte l'orientation des photos et propose « image entière » ou « plein écran ».
+
 Le projet est personnel : toute mention de la société a été retirée du dépôt. Elle subsiste dans l'historique git et dans le nom du compte GitHub qui héberge le dépôt. Licence proposée : PolyForm Noncommercial 1.0.0, en attente de confirmation.

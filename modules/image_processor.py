@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Optional, Tuple
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .utils import compute_sha1, ensure_dir
 
@@ -28,6 +28,142 @@ SUPPORTED_IMAGE_FORMATS = {'.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp'}
 # Default colors
 BACKGROUND_COLOR = (0, 0, 0)  # Black
 TEXT_COLOR = (255, 255, 255)  # White
+
+# Polices essayées dans l'ordre. L'image Docker installe fonts-dejavu-core ;
+# sous Windows on trouve Arial. Sans aucune police, Pillow (>= 10.1) fournit
+# une police vectorielle à la taille demandée : on n'utilise jamais
+# load_default() sans taille, qui donne un texte de 10 px illisible.
+_FONT_CANDIDATES = {
+    False: ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "DejaVuSans.ttf",
+            "C:/Windows/Fonts/arial.ttf", "arial.ttf"],
+    True: ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf",
+           "C:/Windows/Fonts/arialbd.ttf", "arialbd.ttf"],
+}
+
+
+def load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont:
+    """Charge une police lisible à la taille demandée."""
+    for path in _FONT_CANDIDATES[bold] + _FONT_CANDIDATES[not bold]:
+        try:
+            return ImageFont.truetype(path, size)
+        except (OSError, IOError):
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:  # Pillow < 10.1
+        return ImageFont.load_default()
+
+
+def _wrap(draw: ImageDraw.ImageDraw, text: str, font, max_width: int) -> list:
+    """Coupe le texte en lignes de largeur max_width ; respecte les retours à la ligne
+    saisis et coupe les mots trop longs."""
+    def width(t):
+        return draw.textlength(t, font=font)
+
+    lines = []
+    for paragraph in text.splitlines() or [""]:
+        current = ""
+        for word in paragraph.split():
+            while width(word) > max_width and len(word) > 1:
+                # mot plus large que l'image : on le coupe
+                cut = len(word)
+                while cut > 1 and width(word[:cut] + "-") > max_width:
+                    cut -= 1
+                if current:
+                    lines.append(current)
+                    current = ""
+                lines.append(word[:cut] + "-")
+                word = word[cut:]
+            candidate = f"{current} {word}".strip()
+            if width(candidate) <= max_width:
+                current = candidate
+            else:
+                lines.append(current)
+                current = word
+        lines.append(current)
+    return [l for l in lines if l] or [""]
+
+
+def render_text_image(
+    text: str,
+    width: int = TARGET_WIDTH,
+    height: int = TARGET_HEIGHT,
+    background_color=BACKGROUND_COLOR,
+    text_color=TEXT_COLOR,
+    max_font_size: int = 44,
+    min_font_size: int = 14,
+    margin: int = 16,
+    bold: bool = True,
+) -> Image.Image:
+    """
+    Image de titre : texte centré, à la plus grande taille qui tient dans l'image.
+
+    La taille descend de max_font_size à min_font_size ; si le texte ne tient
+    toujours pas, les dernières lignes sont remplacées par « … ».
+    """
+    img = Image.new("RGB", (width, height), background_color)
+    draw = ImageDraw.Draw(img)
+    text = (text or "").strip()
+    if not text:
+        return img
+
+    max_w, max_h = width - 2 * margin, height - 2 * margin
+    size = max_font_size
+    while True:
+        font = load_font(size, bold)
+        line_h = int(size * 1.2)
+        lines = _wrap(draw, text, font, max_w)
+        if len(lines) * line_h <= max_h or size <= min_font_size:
+            break
+        size -= 2
+
+    max_lines = max(1, max_h // line_h)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        last = lines[-1]
+        while last and draw.textlength(last + "…", font=font) > max_w:
+            last = last[:-1]
+        lines[-1] = last.rstrip() + "…"
+
+    y = (height - len(lines) * line_h) // 2
+    for line in lines:
+        x = (width - draw.textlength(line, font=font)) / 2
+        draw.text((x, y + line_h / 2), line, fill=text_color, font=font, anchor="lm")
+        y += line_h
+    return img
+
+
+def to_lunii_preview(img: Image.Image) -> Image.Image:
+    """Rendu approché sur l'écran Lunii : 320x240, 16 niveaux de gris
+    (même quantification que convert_image_to_lunii_bmp)."""
+    gray = ImageOps.fit(img.convert("L"), (TARGET_WIDTH, TARGET_HEIGHT),
+                        method=Image.Resampling.LANCZOS)
+    return gray.point(lambda v: (v // 16) * 17).convert("RGB")
+
+
+def gray_levels(hex_color: str) -> int:
+    """Niveau de gris Lunii (0-15) d'une couleur « #rrggbb »."""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return int(0.299 * r + 0.587 * g + 0.114 * b) // 16
+
+
+def fit_image(img: Image.Image, mode: str = "fit",
+              background_color=BACKGROUND_COLOR) -> Image.Image:
+    """Ramène une image à 320x240. mode « fit » : image entière, bandes noires ;
+    « fill » : remplit l'écran en recadrant. Applique l'orientation EXIF."""
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA", "P"):
+        rgba = img.convert("RGBA")
+        base = Image.new("RGB", rgba.size, background_color)
+        base.paste(rgba, mask=rgba.split()[-1])
+        img = base
+    else:
+        img = img.convert("RGB")
+    size = (TARGET_WIDTH, TARGET_HEIGHT)
+    if mode == "fill":
+        return ImageOps.fit(img, size, method=Image.Resampling.LANCZOS)
+    return ImageOps.pad(img, size, method=Image.Resampling.LANCZOS, color=background_color)
 
 
 def process_image(
@@ -56,6 +192,7 @@ def process_image(
     try:
         # Open and convert to RGB
         with Image.open(input_path) as img:
+            img = ImageOps.exif_transpose(img)
             # Convert to RGB if necessary (handles RGBA, P mode, etc.)
             if img.mode in ('RGBA', 'LA', 'P'):
                 # Create white background for transparency
@@ -131,75 +268,11 @@ def generate_text_image(
         True if successful
     """
     try:
-        # Create image with background
-        img = Image.new('RGB', (target_width, target_height), background_color)
-        draw = ImageDraw.Draw(img)
-        
-        # Try to load font, fall back to default
-        font_size = 24
-        font = None
-        
-        # Try common font paths
-        font_paths = [
-            font_name,
-            f"C:/Windows/Fonts/{font_name}.ttf",
-            f"/usr/share/fonts/truetype/{font_name.lower()}.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ]
-        
-        for font_path in font_paths:
-            try:
-                font = ImageFont.truetype(font_path, font_size)
-                break
-            except (IOError, OSError):
-                continue
-        
-        if font is None:
-            font = ImageFont.load_default()
-        
-        # Word wrap if text is too long
-        words = text.split()
-        lines = []
-        current_line = []
-        max_width = target_width - 40  # 20px padding on each side
-        
-        for word in words:
-            test_line = ' '.join(current_line + [word])
-            bbox = draw.textbbox((0, 0), test_line, font=font)
-            if bbox[2] - bbox[0] <= max_width:
-                current_line.append(word)
-            else:
-                if current_line:
-                    lines.append(' '.join(current_line))
-                current_line = [word]
-        
-        if current_line:
-            lines.append(' '.join(current_line))
-        
-        # Limit to 4 lines max
-        if len(lines) > 4:
-            lines = lines[:4]
-            lines[-1] = lines[-1][:20] + "..."
-        
-        # Calculate total text height
-        line_height = font_size + 8
-        total_height = len(lines) * line_height
-        start_y = (target_height - total_height) // 2
-        
-        # Draw each line centered
-        for i, line in enumerate(lines):
-            bbox = draw.textbbox((0, 0), line, font=font)
-            text_width = bbox[2] - bbox[0]
-            x = (target_width - text_width) // 2
-            y = start_y + i * line_height
-            draw.text((x, y), line, fill=text_color, font=font)
-        
-        # Save image
+        img = render_text_image(text, target_width, target_height,
+                                background_color, text_color)
         img.save(output_path, 'PNG', optimize=True)
-        
         logger.info(f"Generated text image: {output_path}")
         return True
-        
     except Exception as e:
         logger.error(f"Failed to generate text image: {e}")
         return False

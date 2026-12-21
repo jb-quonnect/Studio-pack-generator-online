@@ -3,9 +3,11 @@ FROM python:3.11-slim-bookworm
 # Install system dependencies
 # ffmpeg: required for audio processing (mp3 conversion)
 # espeak-ng: required for Piper TTS phoneme handling
+# fonts-dejavu-core: font for generated title images (without it Pillow falls back to 10 px text)
 RUN apt-get update && apt-get install -y \
     ffmpeg \
     espeak-ng \
+    fonts-dejavu-core \
     curl \
     && rm -rf /var/lib/apt/lists/*
 

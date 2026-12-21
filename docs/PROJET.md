@@ -18,6 +18,7 @@ Le code est en Python avec Streamlit, hébergé sur Coolify à partir du Dockerf
 | Organiseur (explorateur à glisser-déposer) | Marche. Un second « Appliquer » dans l'éditeur peut aplatir les chapitres. |
 | Voix de navigation | Marche. Un échec de synthèse passe inaperçu et donne un pack partiellement muet. |
 | Simulateur | Approximatif : la touche maison revient toujours au début. |
+| Éditeur d'images (onglet « Modifier ») | Marche : couverture, chapitres et histoires, titre mis en page ou image importée, aperçu du rendu en 16 gris de la Lunii. |
 | Conversion Lunii V2 | Marche, vérifiée sur une Lunii V2 en juillet 2026. |
 | Gestionnaire « Ma Lunii » sur V2 | Marche. |
 | Lunii V3 | Ne marche pas encore. Méthode trouvée, test sur appareil en cours (voir plus bas). |
@@ -46,7 +47,7 @@ Prises le 21 décembre 2026 :
 - pas de préproduction : on teste en local, puis on pousse sur `main` ;
 - le dépôt reste public, sous réserve de l'audit juridique ([AUDIT-JURIDIQUE.md](AUDIT-JURIDIQUE.md)) ;
 - c'est un projet personnel : aucune mention de société dans le dépôt ni sur le site ;
-- le code sera partageable, sans usage commercial, avec citation de la source (licence à confirmer) ;
+- le code est publié sous licence PolyForm Noncommercial 1.0.0, au nom du pseudo « jbq » : partage autorisé, sans usage commercial, avec citation de la source ;
 - on garde l'import de dossier zippé ; on retire l'onglet Extraction, le sélecteur basique/expert, le diagnostic affiché aux visiteurs et le choix V2/V3 avec saisie de clés AES (fait le 21/12/2026).
 
 ## Prochaines étapes
@@ -55,14 +56,13 @@ Prises le 21 décembre 2026 :
 2. Donner à chaque visiteur son propre dossier de travail, vider le dossier de sortie avant chaque génération et oublier le pack Lunii converti quand le pack change.
 3. Rendre la génération fiable : ne plus tronquer les titres, afficher les échecs de conversion et de synthèse vocale, nommer les épisodes RSS sans collision, corriger l'organiseur et la limite de profondeur.
 4. Protéger le serveur : filtrer les adresses que le serveur télécharge, ajouter des délais maximaux et des plafonds de taille, sortir le jeton Radio France du code, corriger la mention légale.
-5. Figer les versions des dépendances, faire vérifier l'appli elle-même par le contrôle de santé Docker, ajouter des tests automatiques sur la conversion Lunii. Le retrait des fonctions inutilisées est fait, sauf l'éditeur d'images et le mode nuit, encore à trancher.
+5. Figer les versions des dépendances, faire vérifier l'appli elle-même par le contrôle de santé Docker, ajouter des tests automatiques sur la conversion Lunii. Le retrait des fonctions inutilisées est fait ; le mode nuit reste à tester sur la Lunii.
 6. Vérifier sur une Lunii la position de la molette à l'entrée d'un chapitre. Le générateur utilise une valeur que STUdio interprète comme « option au hasard ».
 
 ## Questions ouvertes
 
-- Licence : PolyForm Noncommercial 1.0.0 proposée, à confirmer par JB, avec le nom à faire figurer comme auteur.
-- Le dépôt GitHub est rangé sous un compte dont le nom contient celui de la société. Le déplacer vers un compte personnel ?
-- Faut-il garder l'éditeur d'images ? Le mode nuit sert-il sur la Lunii ?
+- Le dépôt GitHub est rangé sous un compte dont le nom contient celui de la société. JB ne veut pas le déplacer pour l'instant (21/12/2026).
+- Le mode nuit sert-il sur la Lunii ?
 
 ## Documents du projet
 

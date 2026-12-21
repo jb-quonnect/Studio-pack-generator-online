@@ -18,6 +18,7 @@ from typing import List, Optional, Tuple
 import streamlit as st
 
 from modules.story_generator import StoryPack, StageNode
+from ui.image_editor import render_image_editor
 from ui.organizer import (
     OrgFolder, OrgItem, OrgState, ROOT, init_state as org_init, render_organizer,
 )
@@ -90,7 +91,8 @@ def _pack_to_org(pack: StoryPack) -> Tuple[List[OrgItem], List[OrgFolder], Optio
                 continue
             visited.add(node.uuid)
             if is_menu(node):
-                folder = OrgFolder(id=node.uuid, name=node.name, parent=parent_id, payload=node)
+                folder = OrgFolder(id=node.uuid, name=node.name, parent=parent_id, payload=node,
+                                   meta={'image': _asset_name(node.image)})
                 folders.append(folder)
                 walk(options_of(node), folder.id, depth + 1)
             else:
@@ -117,9 +119,9 @@ def _org_to_tree(state: OrgState, entrypoint: Optional[StageNode], title: str):
 
     def make_folder(folder: OrgFolder, _hint):
         node = TreeNode(name=folder.name, path="", is_folder=True)
+        node.image_asset = folder.meta.get('image')
         source: Optional[StageNode] = folder.payload
         if source is not None:
-            node.image_asset = _asset_name(source.image)
             if folder.name == source.name:
                 node.nav_audio_asset = _asset_name(source.audio)
         return node
@@ -137,71 +139,6 @@ def _org_to_tree(state: OrgState, entrypoint: Optional[StageNode], title: str):
 
 
 # ── Images ───────────────────────────────────────────────────────────────────
-
-def _save_image_asset(image, assets_dir: str) -> Optional[str]:
-    """Convertit une image PIL au format Studio (320x240) et retourne son nom d'asset."""
-    from modules.utils import generate_uuid
-    from modules.image_processor import process_image_to_asset
-
-    os.makedirs(assets_dir, exist_ok=True)
-    temp_path = os.path.join(assets_dir, f"_edit_{generate_uuid()}.png")
-    image.save(temp_path, "PNG")
-
-    asset = process_image_to_asset(temp_path, assets_dir)
-    if asset:
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-        return asset
-    return os.path.basename(temp_path)  # repli : on garde le PNG tel quel
-
-
-def _render_image_editor(target_label: str, assets_dir: str, output_dir: str,
-                         current_asset: Optional[str], on_apply) -> None:
-    """Éditeur d'image (génération de texte ou upload) pour une cible donnée."""
-    st.markdown(f"##### 🖼️ Image — **{target_label}**")
-
-    if current_asset:
-        current_path = os.path.join(assets_dir, current_asset)
-        if os.path.exists(current_path):
-            st.image(current_path, caption="Image actuelle", width=160)
-
-    tab_generate, tab_upload = st.tabs(["✏️ Générer un texte", "📤 Importer"])
-
-    with tab_generate:
-        text = st.text_input("Texte à afficher", value=target_label, key="img_gen_text")
-        col1, col2 = st.columns(2)
-        with col1:
-            bg_color = st.color_picker("Fond", "#000000", key="img_bg")
-        with col2:
-            text_color = st.color_picker("Texte", "#FFFFFF", key="img_txt")
-        font_size = st.slider("Taille", 16, 64, 32, key="img_font")
-
-        if text:
-            from ui.image_editor import generate_text_image
-            preview = generate_text_image(text, 320, 240, bg_color, text_color, font_size)
-            st.image(preview, caption="Aperçu", width=320)
-            if st.button("✅ Utiliser cette image", type="primary", key="img_apply_gen"):
-                on_apply(_save_image_asset(preview, assets_dir))
-                st.session_state.editing_image_uuid = None
-                st.rerun()
-
-    with tab_upload:
-        uploaded = st.file_uploader("Image", type=['png', 'jpg', 'jpeg', 'bmp'], key="img_upload")
-        if uploaded:
-            from PIL import Image
-            img = Image.open(uploaded)
-            st.image(img, caption="Aperçu", width=320)
-            if st.button("✅ Utiliser cette image", type="primary", key="img_apply_up"):
-                on_apply(_save_image_asset(img, assets_dir))
-                st.session_state.editing_image_uuid = None
-                st.rerun()
-
-    if st.button("❌ Fermer", key="img_close"):
-        st.session_state.editing_image_uuid = None
-        st.rerun()
-
 
 # ── Écran principal ──────────────────────────────────────────────────────────
 
@@ -251,14 +188,19 @@ def render_pack_editor(pack: StoryPack, story_json_path: str):
 
     state = render_organizer(NS, height=460)
 
-    # ── Image d'un élément sélectionné ───────────────────────────────────────
-    selected_items = [i for i in state.items if i.id in state.selected]
-    if len(selected_items) == 1:
-        if st.button(f"🖼️ Modifier l'image de « {selected_items[0].title} »", key="edit_item_img"):
-            st.session_state.editing_image_uuid = selected_items[0].id
+    # ── Image de l'histoire ou du chapitre sélectionné ───────────────────────
+    selected = [o for o in list(state.items) + list(state.folders) if o.id in state.selected]
+    if len(selected) == 1:
+        label = selected[0].title if isinstance(selected[0], OrgItem) else selected[0].name
+        kind = "l'histoire" if isinstance(selected[0], OrgItem) else "du chapitre"
+        if st.button(f"🖼️ Modifier l'image {kind} « {label} »", key="edit_item_img"):
+            st.session_state.editing_image_uuid = selected[0].id
             st.rerun()
     elif state.selected:
-        st.caption("🖼️ Sélectionnez une seule histoire pour en modifier l'image.")
+        st.caption("🖼️ Sélectionnez une seule histoire ou un seul chapitre pour en modifier l'image.")
+
+    def close_editor():
+        st.session_state.editing_image_uuid = None
 
     editing = st.session_state.get('editing_image_uuid')
     if editing:
@@ -266,20 +208,21 @@ def render_pack_editor(pack: StoryPack, story_json_path: str):
         if editing == "__cover__":
             def apply_cover(asset):
                 st.session_state.editor_pending_cover = asset
-            _render_image_editor(pack.title, assets_dir, output_dir,
-                                 st.session_state.get('editor_pending_cover')
-                                 or _asset_name(entrypoint.image if entrypoint else None),
-                                 apply_cover)
+            render_image_editor("cover", pack.title, assets_dir,
+                                st.session_state.get('editor_pending_cover')
+                                or _asset_name(entrypoint.image if entrypoint else None),
+                                apply_cover, close_editor)
         else:
-            target = next((i for i in state.items if i.id == editing), None)
+            target = next((o for o in list(state.items) + list(state.folders) if o.id == editing), None)
             if target is None:
-                st.session_state.editing_image_uuid = None
+                close_editor()
                 st.rerun()
             else:
-                def apply_item(asset, item=target):
-                    item.meta['image'] = asset
-                _render_image_editor(target.title, assets_dir, output_dir,
-                                     target.meta.get('image'), apply_item)
+                def apply_target(asset, obj=target):
+                    obj.meta['image'] = asset
+                label = target.title if isinstance(target, OrgItem) else target.name
+                render_image_editor(target.id, label, assets_dir,
+                                    target.meta.get('image'), apply_target, close_editor)
 
     # ── Application ──────────────────────────────────────────────────────────
     st.markdown("---")

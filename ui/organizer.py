@@ -57,6 +57,7 @@ class OrgFolder:
     name: str
     parent: Optional[str] = None
     payload: Any = None  # objet source (TreeNode, StageNode…)
+    meta: Dict[str, Any] = field(default_factory=dict)  # ex. image choisie dans l'éditeur
 
 
 @dataclass
