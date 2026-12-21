@@ -27,6 +27,10 @@ def compute_sha1(file_path: str) -> str:
     return sha1.hexdigest()
 
 
+_KNOWN_EXTENSIONS = {'.mp3', '.ogg', '.opus', '.wav', '.m4a', '.flac', '.png', '.jpg',
+                     '.jpeg', '.gif', '.webp', '.zip'}
+
+
 def clean_name(name: str) -> str:
     """
     Clean a file or folder name for display.
@@ -41,12 +45,16 @@ def clean_name(name: str) -> str:
     Returns:
         Cleaned name suitable for display and TTS
     """
-    # Remove file extension
-    name_without_ext = Path(name).stem
+    # Retire l'extension seulement si c'en est une (« Dr. Seuss raconte » garde
+    # son titre entier, « Questions/Réponses » aussi)
+    name_without_ext = name
+    if Path(name).suffix.lower() in _KNOWN_EXTENSIONS:
+        name_without_ext = name[:-len(Path(name).suffix)]
     
-    # Remove leading numbers followed by separator
-    # Matches: "01 - ", "12_", "1-", "01.", etc.
-    cleaned = re.sub(r'^\d+[\s\-_.]+', '', name_without_ext)
+    # Retire un numéro d'ordre en tête : « 01 - », « 12_ », « 1. », « 01 ».
+    # Un chiffre suivi d'un simple espace (« 3 petits cochons ») fait partie du titre.
+    cleaned = re.sub(r'^(?:\d+\s*[\-_.]+\s*|0\d*\s+)', '', name_without_ext)
+    cleaned = re.sub(r'^\s+', '', cleaned)
     
     # Replace underscores with spaces
     cleaned = cleaned.replace('_', ' ')

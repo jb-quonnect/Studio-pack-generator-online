@@ -59,3 +59,7 @@ Retours notés dans PROJET.md (étape 2) : étapes 3 et 4 confuses, l'étape 4 s
 Audit du simulateur (`ui/simulator.py`). Défauts trouvés et corrigés : l'état n'était jamais réinitialisé après une régénération, et comme les UUID changent, le simulateur affichait « Nœud actuel introuvable » ; Home ramenait toujours à l'accueil, sans suivre `homeTransition` (le pack ramène au chapitre ou au menu parent, le simulateur le fait maintenant) ; une histoire sans option n'avait aucune fin ; la liste affichait les 195 options d'un coup ; chaque clic relançait toute la page, alors que le simulateur est un `st.fragment` ; le texte promettait de « reproduire le comportement réel de l'appareil ». Trois tests ajoutés (`tests/test_simulator.py`), 41 au total.
 
 Constat à garder : dans le pack Studio, Home depuis une histoire mène au chapitre (option 0 du nœud d'action), pas à l'histoire écoutée ; c'est le convertisseur Lunii qui ramène sur le titre de l'histoire jouée. Le simulateur montre donc la navigation du pack Studio, pas celle de la Lunii.
+
+**Titres et épisodes RSS.** `clean_name` ne coupe plus « Dr. Seuss raconte » en « Dr » ni « Questions/Réponses » en « Réponses », et garde « 3 petits cochons » ; il retire toujours « 01 - », « 12_ », « 1. », « 01 » et les extensions connues. Deux épisodes de même titre donnent deux fichiers (« Bonus », « Bonus (2) »), et l'image prend le nom de l'audio. 44 tests.
+
+Idée de JB : donner à « Ma Lunii » la même interface que l'atelier. Ajoutée en étape 4 de PROJET.md.

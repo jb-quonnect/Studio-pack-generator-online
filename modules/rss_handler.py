@@ -324,7 +324,12 @@ def download_episode_audio(
         parsed = urlparse(episode.url)
         ext = os.path.splitext(parsed.path)[1] or '.mp3'
         
+        # Deux épisodes de même titre (« Bonus ») ne doivent pas partager un fichier
         output_path = os.path.join(output_dir, f"{filename}{ext}")
+        n = 2
+        while os.path.exists(output_path):
+            output_path = os.path.join(output_dir, f"{filename} ({n}){ext}")
+            n += 1
         
         # Download with streaming
         logger.info(f"Downloading: {episode.title}")
@@ -370,7 +375,11 @@ def download_episode_image(episode: RssEpisode, output_dir: str) -> bool:
     try:
         ensure_dir(output_dir)
         
-        filename = sanitize_filename(episode.title)[:100]
+        # Même nom de base que l'audio, pour que l'image reste associée à son épisode
+        if episode.audio_path:
+            filename = os.path.splitext(os.path.basename(episode.audio_path))[0]
+        else:
+            filename = sanitize_filename(episode.title)[:100]
         
         # Determine extension
         parsed = urlparse(episode.image_url)
