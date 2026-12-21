@@ -802,8 +802,19 @@
     root.appendChild(hint);
 
     bindToolbar(bar);
-    setFrameHeight(document.body.scrollHeight + 10);
+    fitFrame();
   }
+
+  // Hauteur du cadre : mesurée, avec un plancher. Au retour sur la vue, le rendu
+  // peut avoir lieu pendant que l'iframe est masquée ; scrollHeight vaut alors 0
+  // et le cadre restait à 10 px (atelier vide). Le ResizeObserver remesure dès
+  // que l'iframe redevient visible.
+  let lastFrameH = 0;
+  function fitFrame() {
+    const h = Math.max(document.body.scrollHeight + 10, S.height + 60);
+    if (h !== lastFrameH) { lastFrameH = h; setFrameHeight(h); }
+  }
+  if (window.ResizeObserver) new ResizeObserver(() => fitFrame()).observe(document.body);
 
   function crumbs() {
     const wrap = document.createElement("div");

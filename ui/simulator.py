@@ -101,6 +101,55 @@ def get_current_options(pack: StoryPack, node: StageNode) -> List[StageNode]:
     return options
 
 
+def find_home_target(pack: StoryPack, node: StageNode):
+    """Où mène le bouton Home depuis `node`, d'après les transitions du pack.
+
+    La transition Home pointe vers un nœud d'action dont la première option est
+    l'écran d'arrivée T. Dans le simulateur, un écran se montre comme « T
+    sélectionné dans la liste de son menu parent » : on retourne (parent, index).
+    None si le nœud n'a pas de transition Home exploitable.
+    """
+    if not node.home_transition:
+        return None
+    action = get_action_by_id(pack, node.home_transition)
+    if not action or not action.options:
+        return None
+    target_uuid = action.options[0]
+    for parent in pack.stage_nodes:
+        if parent.uuid == node.uuid:
+            continue
+        opts = get_current_options(pack, parent)
+        for idx, o in enumerate(opts):
+            if o.uuid == target_uuid:
+                return parent, idx
+    return None
+
+
+def go_home(state: SimulatorState, node: StageNode) -> None:
+    """Applique Home : remonte d'un niveau via la transition du pack, sinon à l'accueil."""
+    target = find_home_target(state.pack, node)
+    if target:
+        menu, idx = target
+        state.current_node_uuid = menu.uuid
+        state.current_option_index = idx
+        # Le fil d'Ariane s'arrête au menu atteint s'il y figure déjà
+        if menu.name in state.navigation_path:
+            cut = len(state.navigation_path) - 1 - state.navigation_path[::-1].index(menu.name)
+            state.navigation_path = state.navigation_path[:cut + 1]
+        else:
+            state.navigation_path = state.navigation_path[:-1] or [menu.name]
+        return
+    for n in state.pack.stage_nodes:
+        if n.type == 'entrypoint':
+            state.current_node_uuid = n.uuid
+            state.current_option_index = 0
+            state.navigation_path = [n.name]
+            return
+
+
+_TYPE_LABELS = {'entrypoint': "Accueil du pack", 'menu': "Menu", 'story': "Histoire", 'stage': "Étape"}
+
+
 def render_simulator(state: SimulatorState) -> None:
     """
     Render the navigation simulator UI.
@@ -145,7 +194,7 @@ def render_simulator(state: SimulatorState) -> None:
     
     with col1:
         st.markdown(f"### {current_node.name}")
-        st.caption(f"Type: {current_node.type}")
+        st.caption(_TYPE_LABELS.get(current_node.type, current_node.type))
         
         # Display image
         if current_node.image:
@@ -203,7 +252,7 @@ def render_simulator(state: SimulatorState) -> None:
                 state.current_node_uuid = target.uuid
                 state.current_option_index = 0
                 state.navigation_path.append(target.name)
-                st.rerun()
+                st.rerun(scope="fragment")
         return  # Don't show normal navigation for auto nodes
     
     # Options display (wheel mode)
@@ -237,11 +286,18 @@ def render_simulator(state: SimulatorState) -> None:
         
         with col_list:
             st.markdown(f"#### 📋 Options ({len(options)})")
-            for i, option in enumerate(options):
+            lo = max(0, state.current_option_index - 5)
+            hi = min(len(options), state.current_option_index + 6)
+            if lo > 0:
+                st.markdown(f"　 … {lo} avant")
+            for i in range(lo, hi):
+                option = options[i]
                 if i == state.current_option_index:
                     st.markdown(f"👉 **{i+1}. {option.name}** ← molette")
                 else:
                     st.markdown(f"　 {i+1}. {option.name}")
+            if hi < len(options):
+                st.markdown(f"　 … {len(options) - hi} après")
     
     elif current_node.type == 'story':
         st.markdown("---")
@@ -268,7 +324,7 @@ def render_simulator(state: SimulatorState) -> None:
         if st.button("⬅️ Molette ◀", use_container_width=True, disabled=len(options) <= 1):
             if options:
                 state.current_option_index = (state.current_option_index - 1) % len(options)
-                st.rerun()
+                st.rerun(scope="fragment")
     
     with col_ok:
         if st.button("✅ OK", use_container_width=True, disabled=len(options) == 0):
@@ -277,25 +333,37 @@ def render_simulator(state: SimulatorState) -> None:
                 state.current_node_uuid = selected.uuid
                 state.current_option_index = 0
                 state.navigation_path.append(selected.name)
-                st.rerun()
+                st.rerun(scope="fragment")
     
     with col_right:
         if st.button("➡️ Molette ▶", use_container_width=True, disabled=len(options) <= 1):
             if options:
                 state.current_option_index = (state.current_option_index + 1) % len(options)
-                st.rerun()
+                st.rerun(scope="fragment")
     
     with col_home:
         if st.button("🏠 Home", use_container_width=True, disabled=len(state.navigation_path) <= 1):
-            for node in state.pack.stage_nodes:
-                if node.type == 'entrypoint':
-                    state.current_node_uuid = node.uuid
-                    state.current_option_index = 0
-                    state.navigation_path = [node.name]
-                    st.rerun()
-                    break
+            go_home(state, current_node)
+            st.rerun(scope="fragment")
+
+    if len(options) > 12:
+        col_m10, col_p10, _ = st.columns([1, 1, 2])
+        with col_m10:
+            if st.button("⏪ −10", use_container_width=True):
+                state.current_option_index = max(0, state.current_option_index - 10)
+                st.rerun(scope="fragment")
+        with col_p10:
+            if st.button("+10 ⏩", use_container_width=True):
+                state.current_option_index = min(len(options) - 1, state.current_option_index + 10)
+                st.rerun(scope="fragment")
+
+    if current_node.type == 'story' and not options:
+        if st.button("⏭️ Fin de l'histoire : retour au menu", use_container_width=True):
+            go_home(state, current_node)
+            st.rerun(scope="fragment")
 
 
+@st.fragment
 def render_simulator_tab(output_dir: str) -> None:
     """
     Render the simulator as a Streamlit tab.
@@ -304,7 +372,7 @@ def render_simulator_tab(output_dir: str) -> None:
         output_dir: Directory containing the generated pack
     """
     st.markdown("## 🎮 Simulateur de Navigation")
-    st.markdown("Testez votre pack avant de le télécharger. Ce simulateur reproduit le comportement réel de l'appareil Lunii.")
+    st.markdown("Testez la navigation de votre pack avant de l'installer. Le simulateur suit les transitions décrites dans le pack ; l'appareil peut se comporter un peu différemment (fin d'histoire, pauses).")
     
     story_json_path = os.path.join(output_dir, "story.json")
     assets_dir = os.path.join(output_dir, "assets")
@@ -324,6 +392,10 @@ def render_simulator_tab(output_dir: str) -> None:
         st.session_state.simulator_state = init_simulator_state(pack, assets_dir)
     
     state = st.session_state.simulator_state
+
+    # Pack régénéré : les UUID ont changé, l'ancienne position n'existe plus.
+    if not get_node_by_uuid(pack, state.current_node_uuid):
+        state = st.session_state.simulator_state = init_simulator_state(pack, assets_dir)
     
     # Ensure pack is current
     state.pack = pack
@@ -336,5 +408,5 @@ def render_simulator_tab(output_dir: str) -> None:
     st.markdown("---")
     if st.button("🔄 Réinitialiser la simulation"):
         st.session_state.simulator_state = init_simulator_state(pack, assets_dir)
-        st.rerun()
+        st.rerun(scope="fragment")
 

@@ -1270,14 +1270,10 @@ def render_lunii_conversion():
     fait que convertir + télécharger, avec un renvoi vers « Ma Lunii » pour installer.
     """
 
-    st.markdown("""
-    Convertissez votre pack au format natif Lunii pour le charger directement
-    sur votre boîte à histoires.
-    """)
-    
-    st.caption("Le pack est produit au format V2. L'onglet « Ma Lunii » l'adapte au modèle de l'appareil au moment de l'installation.")
-
-    st.markdown("---")
+    st.markdown(
+        "La conversion prépare le pack au format de la Lunii. Ensuite, vous pouvez "
+        "l'installer directement sur l'appareil ou le télécharger pour le garder."
+    )
 
     if st.session_state.get('lunii_conversion_complete') and st.session_state.get('lunii_zip_data'):
         # Already converted — show results
@@ -1288,7 +1284,10 @@ def render_lunii_conversion():
             st.session_state.lunii_zip_filename,
             st.session_state.lunii_zip_data,
         )
-        st.caption("Téléchargez le pack, puis installez-le sur votre appareil depuis l'onglet « Ma Lunii ».")
+        st.caption(
+            "« Installer sur ma Lunii » ouvre l'onglet « Ma Lunii » : connectez l'appareil, "
+            "puis cliquez sur « Installer le pack préparé »."
+        )
 
         col_go, col_re = st.columns(2)
         with col_go:
@@ -1535,7 +1534,7 @@ def render_home_choice():
 
 
 def render_create_flow():
-    """Parcours de création d'un pack : import → aperçu → téléchargement → conversion Lunii."""
+    """Parcours de création d'un pack : import → aperçu → pack pour la Lunii (conversion, téléchargement, installation)."""
     pack_ready = st.session_state.get('generation_complete') and st.session_state.get('output_zip_data')
 
     # === SECTION 1: Import ===
@@ -1551,33 +1550,27 @@ def render_create_flow():
         with st.expander("👁️ 2. Aperçu & Vérification", expanded=True):
             render_simulator_tab()
 
-        # === SECTION 3: Download ===
-        with st.expander("📥 3. Télécharger le pack", expanded=True):
-            col1, col2 = st.columns([2, 1])
-            with col1:
-                st.success(f"✅ Pack prêt: **{st.session_state.output_pack_filename}**")
-                st.caption("Votre pack Studio est prêt à être utilisé !")
-            with col2:
+        # === SECTION 3: Pack pour la Lunii (conversion, téléchargement, installation) ===
+        with st.expander("🎧 3. Mon pack pour la Lunii", expanded=True):
+            render_lunii_conversion()
+
+            with st.expander("Autre appareil : pack au format Studio", expanded=False):
+                st.caption(
+                    "Le format Studio sert pour les autres boîtes à histoires (Telmi, Conty…) "
+                    "ou pour le logiciel STUdio. Pour une Lunii, utilisez le pack ci-dessus."
+                )
                 serve_download_link(
-                    "📥 Télécharger le Pack",
+                    "📥 Télécharger le pack Studio",
                     st.session_state.output_pack_filename,
                     st.session_state.output_zip_data,
                 )
-
-        # === SECTION 4: Conversion Lunii ===
-        with st.expander("🎧 4. Convertir pour ma Lunii",
-                         expanded=not st.session_state.get('lunii_conversion_complete')):
-            render_lunii_conversion()
     else:
         st.markdown("---")
         st.markdown("##### 👁️ 2. Aperçu & Vérification")
         st.info("💡 Générez d'abord un pack pour accéder à l'aperçu")
 
-        st.markdown("##### 📥 3. Télécharger")
-        st.info("💡 Générez d'abord un pack pour le télécharger")
-
-        st.markdown("##### 🎧 4. Convertir pour ma Lunii")
-        st.info("💡 Générez d'abord un pack pour le convertir")
+        st.markdown("##### 🎧 3. Mon pack pour la Lunii")
+        st.info("💡 Générez d'abord un pack pour le convertir et l'installer")
 
 
 def render_lunii_view():
