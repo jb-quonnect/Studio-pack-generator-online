@@ -44,8 +44,8 @@ This application uses the following open-source libraries:
 - **Purpose:** Audio/video processing and format conversion
 
 ### Piper TTS
-- **License:** MIT License
-- **Homepage:** https://github.com/rhasspy/piper
+- **License:** MIT up to piper-tts 1.2 (rhasspy/piper); GPL-3.0 from 1.3 (OHF-Voice/piper1-gpl). The version is not pinned yet.
+- **Homepage:** https://github.com/OHF-Voice/piper1-gpl
 - **Purpose:** High-quality local text-to-speech synthesis
 
 ---
@@ -83,4 +83,4 @@ Users are solely responsible for ensuring compliance with copyright laws
 regarding any content they process with this application.
 
 The developers of this tool do not host, store, or distribute any copyrighted content.
-All uploaded files are processed locally and deleted after pack generation.
+Uploaded files are processed on the server and kept in a temporary folder. Generated packs stay downloadable for up to one hour. Automatic deletion right after download is planned (see docs/AUDIT-JURIDIQUE.md).

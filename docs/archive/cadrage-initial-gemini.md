@@ -1,3 +1,5 @@
+> Archivé le 21/12/2026. Conversation de cadrage du projet avec Gemini (février 2026), conservée pour l'historique des choix de départ.
+
 Oui, voici le fichier specifications.md généré par l'analyse de Jules du github de jersou, ainsi que readme.md, directement issu du dépot de jersou, pour t'aider à comprendre la mécanique de l'appli.
 
 

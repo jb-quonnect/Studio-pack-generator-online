@@ -1,3 +1,5 @@
+> Archivé le 21/12/2026. Spécification de départ de la conversion Lunii, remplacée par [../LUNII-FORMAT.md](../LUNII-FORMAT.md), issue de l'analyse d'appareils réels.
+
 # Spécifications Techniques : Intégration Import Lunii (Python/Web)
 
 ## 1. Introduction et Architecture

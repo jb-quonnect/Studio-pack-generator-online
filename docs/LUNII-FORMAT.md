@@ -61,7 +61,7 @@ Lu par `getDeviceModel()` dans lunii_manager.js — `uint16` little-endian à l'
 |-----------------|--------|---------------------|
 | 1 | Lunii v1 | V2 (XXTEA clé commune) |
 | 3 | Lunii v2 | **V2** (XXTEA clé commune) |
-| 6 ou 7 | Lunii v3 | V3 (AES-CBC clé appareil) |
+| 6 ou 7 | Lunii v3 | V3 (AES-CBC, voir §3) |
 
 **Appareil testé** : offset 0 = `3` → **Lunii V2**, firmware `2.22` (offsets 6/8), UUID appareil aux octets `256..512` du `.md` (256 o) qui sert à calculer la *specific key* pour le `bt`.
 
@@ -82,7 +82,31 @@ Lu par `getDeviceModel()` dans lunii_manager.js — `uint16` little-endian à l'
 
 ### V3 — AES-CBC
 
-Clé + IV propres à chaque appareil (dans le `.md`). Un pack « universel » ne peut pas être pré-chiffré en V3 : la stratégie du projet est de générer en V2 (clé commune), les appareils V3 gérant la conversion à la copie. Le convertisseur Python supporte `aes_cbc_encrypt` (nécessite le paquet `cryptography`) mais le chemin nominal reste V2.
+> Section réécrite le 21/12/2026. L'ancienne version affirmait qu'un appareil V3 convertissait lui-même un pack chiffré pour la V2 au moment de la copie. C'est faux : un pack V2 copié tel quel sur une V3 n'est pas lisible.
+
+Méthode publiée par Lunii.QT (`pkg/api/device_lunii.py`, lu le 21/12/2026) et reprise par LuniiKit. Elle dépend de la version du `.md` (offset 0, uint16 little-endian) :
+
+| `.md` | Clé et IV de chiffrement des histoires | Fichier `bt` de chaque pack |
+|-------|----------------------------------------|-----------------------------|
+| version 6 (112 o) | dérivés du numéro de série, voir ci-dessous | copie de `md[0x40:0x60]` (32 o), identique pour tous les packs |
+| version 7 (128 o) | `clé = inv32(md[0x40:0x50])`, `IV = inv32(md[0x50:0x60])` | à documenter avant implémentation |
+
+Numéro de série : 14 caractères ASCII à l'offset `0x1A`. Pour un `.md` en version 6 :
+
+```
+clé = inv32( série_ascii_minuscules + 00 00 )
+IV  = inv32( 00×8 + 8 premiers caractères de la série )
+```
+
+`inv32` inverse l'ordre des octets dans chaque groupe de 4. Exemple avec une série fictive `12345678901234` : clé `34333231383736353231303900003433`, IV `00000000000000003433323138373635`. Ne jamais publier la série ni la clé d'un vrai appareil.
+
+Chiffrement : AES-128-CBC sur les 512 premiers octets de `li`, `ri`, `si` et de chaque fichier de `rf/` et `sf/`, sans rembourrage pour les fichiers de 512 o ou plus. Un fichier plus court est complété par des zéros jusqu'à un multiple de 16, et ces zéros restent dans le fichier. `ni` et `nm` restent en clair.
+
+Pour passer d'un pack V2 à un pack V3, Lunii.QT déchiffre le premier bloc avec la clé commune XXTEA puis le rechiffre en AES, et ignore le `bt` de l'archive. C'est la stratégie retenue pour l'appli : le serveur produit un seul format, chiffré pour la V2, et le navigateur le rechiffre à l'installation sur une V3. WebCrypto ne propose AES-CBC qu'avec rembourrage PKCS7 : chiffrer les 512 octets puis garder les 512 premiers octets du résultat donne le même chiffré.
+
+**Appareil de JB (V3, décembre 2026)** : `.md` version 6, firmware 3.1.5. Le pack d'accueil `.onboarding/` est stocké entièrement en clair, ce qui ne permet pas de valider la clé. Un pack de test chiffré par cette méthode a été copié dans `.content/1479FCC3` le 21/12/2026 ; résultat de lecture à reporter ici.
+
+Lunii.QT recommande d'éviter les mises à jour du firmware des V3, qui pourraient fermer cette possibilité.
 
 ---
 
@@ -122,7 +146,7 @@ Chaque **stage node** (44 o) :
 
 ### Sémantique des `controlSettings` (observée)
 
-- **Nœud menu / entrée** : `WHEEL=1 OK=1` (+ `HOME=1` sauf au sommet), `PAUSE=0 AUTOPLAY=0`. `optionIndex=-1` sur le menu racine = la molette fait défiler ; `optionIndex≥0` = saut automatique vers cette option.
+- **Nœud menu / entrée** : `WHEEL=1 OK=1` (+ `HOME=1` sauf au sommet), `PAUSE=0 AUTOPLAY=0`. `optionIndex=-1` sur le menu racine = la molette fait défiler ; `optionIndex≥0` = saut automatique vers cette option. À vérifier : dans STUdio, `optionIndex=-1` désigne une option **au hasard** (`ActionNodeModel.js`), pas le défilement. JB observe que sa V2 démarre sur le premier épisode ; à confirmer sur plusieurs chapitres et sur la V3.
 - **Nœud d'histoire (playback)** : `WHEEL=0 OK=0 HOME=1 PAUSE=1 AUTOPLAY=1`, `okTransition=-1`, `homeTransition` → retour menu.
 - **Nœud d'annonce** (titre d'épisode) : comme un nœud menu, `okTransition` → nœud playback.
 
@@ -203,7 +227,6 @@ Ces points ne cassent pas le pack testé mais s'écartent de l'implémentation J
 3. **`BLANK_MP3` minuscule (~104 o) fait main** pour les nœuds sans audio, là où Java insère un vrai MP3 silencieux validé (mono/44100). Non déclenché sur le pack testé (les 65 sons étaient réels) mais risque si un nœud se retrouve sans audio.
 4. **`md` réécrit à l'installation** par le JS en `packType: archive` + `installedBy: StudioPackGenerator`, perdant `description`/`ref` écrits par Python (`packType: custom`). Purement cosmétique (le firmware ignore `md`), mais c'est le marqueur qui identifie l'origine d'un pack.
 5. **`nm` et `.cleartext` non générés.** Correct pour la forme appareil (`.cleartext` = forme bibliothèque uniquement ; `nm` optionnel).
-6. **Bitrate 128k** au lieu de 64k recommandé (voir §6).
 
 ---
 

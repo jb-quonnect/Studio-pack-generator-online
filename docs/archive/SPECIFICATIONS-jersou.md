@@ -1,3 +1,5 @@
+> Archivé le 21/12/2026. Spécification du projet d'origine (jersou, Deno). Plusieurs points ne correspondent plus au code : ImageMagick, voix OpenAI et Coqui, découpage RSS automatique, métadonnées par metadata.json, menu ZipMenu. L'état actuel est décrit dans [../PROJET.md](../PROJET.md).
+
 # Spécifications Fonctionnelles - Studio Pack Generator
 
 Ce document décrit le fonctionnement interne, les algorithmes et la structure de données du projet **Studio Pack Generator**. Cet outil permet de convertir des dossiers d'histoires ou des flux RSS en "Packs Studio" (.zip) compatibles avec la boîte à histoires Lunii (via le logiciel Studio).
