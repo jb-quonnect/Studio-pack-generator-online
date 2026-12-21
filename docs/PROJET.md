@@ -54,7 +54,12 @@ Prises le 21 décembre 2026 :
 
 ## Prochaines étapes
 
-1. Tester sur la V2 et sur la V3 : un pack de 1 à 3 histoires, un pack avec chapitres, l'atelier (voix enregistrée, images) et l'installation par « Ma Lunii ».
+1. Tester sur les appareils les changements du 21/12/2026 (JB, sur la V2 le soir même) :
+   - V2, pack de 1 à 3 histoires installé par « Ma Lunii » : il se lit jusqu'au bout et revient au menu (vérifie le `bt` sans rembourrage) ;
+   - V2, pack avec chapitres : démarrage sur le premier élément, retour sur l'histoire écoutée en fin de lecture ;
+   - atelier : un titre avec la voix de JB, l'image d'un chapitre modifiée, résultat écouté sur la Lunii ;
+   - V3 : installation complète d'un nouveau pack par « Ma Lunii », jamais faite par l'écran du site (le pack de test 1479FCC3 est encore sur l'appareil).
+   En cas d'échec, noter le modèle, le pack, l'écran ou le message affiché, et à quel moment de la navigation.
 2. Rendre la génération fiable : ne plus tronquer les titres, nommer les épisodes RSS sans collision, empêcher l'éditeur de réappliquer un ancien état de l'organiseur.
 3. Protéger le serveur : filtrer les adresses que le serveur télécharge, ajouter des délais maximaux et des plafonds de taille, sortir le jeton Radio France du code, corriger la mention légale.
 4. Figer les versions des dépendances, faire vérifier l'appli elle-même par le contrôle de santé Docker.

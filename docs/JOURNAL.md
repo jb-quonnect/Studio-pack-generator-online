@@ -38,3 +38,5 @@ Atelier de construction : l'explorateur garde le glisser-déposer, un panneau à
 
 Premiers tests automatiques (`tests/`, 38 tests unittest) : génération, navigation lue dans les fichiers `ni`/`li`, chiffrement V3 et `bt` du JS exécuté par Node sur un `.md` fictif, panneau de l'atelier, trois vues de l'appli. L'explorateur lui-même n'a pas été testé dans un navigateur. À tester par JB : la V2 ce soir.
 
+**Fin de session.** Code et documentation poussés en production (commits `d1384be` et `0bf0864`). JB teste la V2 le soir même, selon la liste de l'étape 1 de PROJET.md ; la session suivante commence par ses résultats. Le dossier `studio_repo_tmp` reste à supprimer à la main (Google Drive bloque la suppression).
+
