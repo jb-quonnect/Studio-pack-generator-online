@@ -49,7 +49,9 @@ Le dépôt se déploie sur Coolify avec le build pack Dockerfile, port 8501. L'i
 | [Aerion/rss-radio-france-pour-tous](https://github.com/Aerion/rss-radio-france-pour-tous) | Flux RSS Radio France |
 | [rhasspy/piper](https://github.com/rhasspy/piper) | Synthèse vocale |
 
-Les licences des dépendances sont détaillées dans [LICENSES.md](LICENSES.md). La licence du projet lui-même reste à choisir.
+## Licence
+
+Le code du projet est publié par jbq sous la licence [PolyForm Noncommercial 1.0.0](LICENSE) : vous pouvez l'utiliser, le modifier et le partager à des fins non commerciales, en citant la source. Le code repris de jersou/studio-pack-generator reste sous licence MIT. Les licences des dépendances sont détaillées dans [LICENSES.md](LICENSES.md).
 
 ## Avertissement
 
