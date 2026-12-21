@@ -529,51 +529,291 @@
 
     // ─── Pack Operations ─────────────────────────────────────────────────────
 
-    async function movePackUp(index) {
-        if (index <= 0) return;
-        const uuids = await getPackUuids(deviceHandle);
-        [uuids[index], uuids[index - 1]] = [uuids[index - 1], uuids[index]];
-        await writePackUuids(deviceHandle, uuids);
-        await refreshPacks();
+    // ─── Pack list: working copy, selection, drag & drop, keyboard ────────────
+    // Rien n'est écrit sur l'appareil avant « Appliquer » : déplacements et
+    // retraits se préparent sur une copie de travail (`work`), annulables.
+
+    let work = [];            // [{uuid, ref, title, ..., removed}]
+    let sel = new Set();      // uuid sélectionnés
+    let cursor = -1;          // ligne active (clavier)
+    let anchor = -1;          // ancre des sélections Maj
+    let undoStack = [];
+    let dragIds = null;
+    let applying = false;
+
+    function resetWork() {
+        work = packs.map(p => ({ ...p, removed: false }));
+        sel = new Set();
+        cursor = -1;
+        anchor = -1;
+        undoStack = [];
     }
 
-    async function movePackDown(index) {
-        const uuids = await getPackUuids(deviceHandle);
-        if (index >= uuids.length - 1) return;
-        [uuids[index], uuids[index + 1]] = [uuids[index + 1], uuids[index]];
-        await writePackUuids(deviceHandle, uuids);
-        await refreshPacks();
+    function changeCount() {
+        const removed = work.filter(w => w.removed).length;
+        const kept = work.filter(w => !w.removed).map(w => w.uuid);
+        const orig = packs.map(p => p.uuid).filter(u => kept.includes(u));
+        const reordered = kept.some((u, i) => u !== orig[i]);
+        return removed + (reordered ? 1 : 0);
+    }
+    function isDirty() { return changeCount() > 0; }
+
+    function snapshot() {
+        undoStack.push(work.map(w => [w.uuid, w.removed]));
+        if (undoStack.length > 50) undoStack.shift();
     }
 
-    async function movePackToTop(index) {
-        const uuids = await getPackUuids(deviceHandle);
-        const uuid = uuids.splice(index, 1)[0];
-        uuids.unshift(uuid);
-        await writePackUuids(deviceHandle, uuids);
-        await refreshPacks();
+    function undo() {
+        const prev = undoStack.pop();
+        if (!prev) return;
+        const byUuid = new Map(work.map(w => [w.uuid, w]));
+        work = prev.map(([u, removed]) => ({ ...byUuid.get(u), removed }));
+        renderList();
     }
 
-    async function deletePack(index) {
-        const pack = packs[index];
-        if (!confirm(`Supprimer "${pack.title}" ?\n\nCette action est irréversible.`)) return;
+    function selectedIndexes() {
+        return work.map((w, i) => sel.has(w.uuid) ? i : -1).filter(i => i >= 0);
+    }
 
-        const uuids = await getPackUuids(deviceHandle);
-        uuids.splice(index, 1);
-        await writePackUuids(deviceHandle, uuids);
-
-        // Remove content directory
-        try {
-            const contentDir = await deviceHandle.getDirectoryHandle('.content');
-            await contentDir.removeEntry(pack.ref, { recursive: true });
-        } catch (e) {
-            console.warn('Could not remove pack content:', e);
+    function moveSelection(delta) {
+        const idx = selectedIndexes();
+        if (!idx.length) return;
+        snapshot();
+        const cursorUuid = work[cursor] ? work[cursor].uuid : null;
+        if (delta < 0) {
+            for (const i of idx) {
+                if (i > 0 && !sel.has(work[i - 1].uuid)) [work[i - 1], work[i]] = [work[i], work[i - 1]];
+            }
+        } else {
+            for (const i of idx.slice().reverse()) {
+                if (i < work.length - 1 && !sel.has(work[i + 1].uuid)) [work[i + 1], work[i]] = [work[i], work[i + 1]];
+            }
         }
+        if (cursorUuid) cursor = work.findIndex(w => w.uuid === cursorUuid);
+        renderList();
+    }
 
-        await refreshPacks();
-        showNotification(`"${pack.title}" supprimé`);
+    function moveSelectionToTop() {
+        if (!sel.size) return;
+        snapshot();
+        work = [...work.filter(w => sel.has(w.uuid)), ...work.filter(w => !sel.has(w.uuid))];
+        cursor = 0; anchor = 0;
+        renderList();
+    }
+
+    function toggleRemoveSelection() {
+        const chosen = work.filter(w => sel.has(w.uuid));
+        if (!chosen.length) return;
+        snapshot();
+        const restore = chosen.every(w => w.removed);
+        chosen.forEach(w => { w.removed = !restore; });
+        renderList();
+    }
+
+    function dropMove(ids, targetIndex, after) {
+        const moving = work.filter(w => ids.includes(w.uuid));
+        const target = work[targetIndex];
+        if (!moving.length || !target || moving.includes(target)) return;
+        snapshot();
+        const rest = work.filter(w => !ids.includes(w.uuid));
+        let pos = rest.indexOf(target);
+        if (after) pos += 1;
+        rest.splice(pos, 0, ...moving);
+        work = rest;
+        cursor = work.indexOf(moving[0]);
+        renderList();
+    }
+
+    function rowIndex(el) {
+        const row = el && el.closest ? el.closest('.lm-pack') : null;
+        return row ? parseInt(row.dataset.index, 10) : -1;
+    }
+
+    function selectRow(i, ev) {
+        if (i < 0 || i >= work.length) return;
+        if (ev.shiftKey && anchor >= 0) {
+            const [a, b] = [Math.min(anchor, i), Math.max(anchor, i)];
+            sel = new Set(work.slice(a, b + 1).map(w => w.uuid));
+        } else if (ev.ctrlKey || ev.metaKey) {
+            const u = work[i].uuid;
+            if (sel.has(u)) sel.delete(u); else sel.add(u);
+            anchor = i;
+        } else {
+            sel = new Set([work[i].uuid]);
+            anchor = i;
+        }
+        cursor = i;
+        renderList();
+    }
+
+    function onListKeydown(ev) {
+        const k = ev.key;
+        const mod = ev.ctrlKey || ev.metaKey;
+        let handled = true;
+        if (mod && (k === 'z' || k === 'Z')) undo();
+        else if (mod && (k === 'a' || k === 'A')) { sel = new Set(work.map(w => w.uuid)); renderList(); }
+        else if (ev.altKey && k === 'ArrowUp') moveSelection(-1);
+        else if (ev.altKey && k === 'ArrowDown') moveSelection(1);
+        else if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'Home' || k === 'End') {
+            if (!work.length) return;
+            let i = cursor < 0 ? (k === 'ArrowUp' || k === 'End' ? work.length - 1 : 0) : cursor;
+            if (cursor >= 0) {
+                if (k === 'ArrowUp') i = Math.max(0, i - 1);
+                else if (k === 'ArrowDown') i = Math.min(work.length - 1, i + 1);
+                else if (k === 'Home') i = 0;
+                else i = work.length - 1;
+            }
+            if (!ev.shiftKey) anchor = i;
+            else if (anchor < 0) anchor = cursor < 0 ? i : cursor;
+            const [a, b] = [Math.min(anchor, i), Math.max(anchor, i)];
+            sel = ev.shiftKey ? new Set(work.slice(a, b + 1).map(w => w.uuid)) : new Set([work[i].uuid]);
+            cursor = i;
+            renderList();
+        }
+        else if (k === 'Delete' || k === 'Backspace') toggleRemoveSelection();
+        else if (k === 'Enter') showDetails();
+        else if (k === 'Escape') { sel = new Set(); renderList(); }
+        else handled = false;
+        if (handled) ev.preventDefault();
+    }
+
+    function bindList() {
+        const list = document.getElementById('lm-list');
+        if (!list) return;
+        list.addEventListener('keydown', onListKeydown);
+        list.addEventListener('click', (ev) => {
+            const i = rowIndex(ev.target);
+            if (i >= 0) selectRow(i, ev);
+            else if (!ev.ctrlKey && !ev.shiftKey) { sel = new Set(); renderList(); }
+        });
+        list.addEventListener('dblclick', (ev) => { if (rowIndex(ev.target) >= 0) showDetails(); });
+        list.addEventListener('dragstart', (ev) => {
+            const i = rowIndex(ev.target);
+            if (i < 0) return;
+            // Pas de re-rendu ici : remplacer l'élément glissé annulerait le glisser.
+            if (!sel.has(work[i].uuid)) {
+                sel = new Set([work[i].uuid]); cursor = i; anchor = i;
+                list.querySelectorAll('.lm-selected').forEach(r => r.classList.remove('lm-selected'));
+                ev.target.closest('.lm-pack').classList.add('lm-selected');
+            }
+            dragIds = work.filter(w => sel.has(w.uuid)).map(w => w.uuid);
+            ev.dataTransfer.effectAllowed = 'move';
+            ev.dataTransfer.setData('text/plain', dragIds.join(','));
+            const dragged = new Set(dragIds);
+            setTimeout(() => list.querySelectorAll('.lm-pack').forEach(r => {
+                if (dragged.has((work[+r.dataset.index] || {}).uuid)) r.classList.add('lm-dragging');
+            }), 0);
+        });
+        list.addEventListener('dragover', (ev) => {
+            if (!dragIds) return;
+            ev.preventDefault();
+            list.querySelectorAll('.lm-drop-before,.lm-drop-after').forEach(r => r.classList.remove('lm-drop-before', 'lm-drop-after'));
+            const row = ev.target.closest('.lm-pack');
+            if (!row) return;
+            const r = row.getBoundingClientRect();
+            row.classList.add(ev.clientY > r.top + r.height / 2 ? 'lm-drop-after' : 'lm-drop-before');
+        });
+        list.addEventListener('drop', (ev) => {
+            if (!dragIds) return;
+            ev.preventDefault();
+            const i = rowIndex(ev.target);
+            if (i >= 0) {
+                const r = list.querySelector(`.lm-pack[data-index="${i}"]`).getBoundingClientRect();
+                dropMove(dragIds, i, ev.clientY > r.top + r.height / 2);
+            }
+            dragIds = null;
+            renderList();
+        });
+        list.addEventListener('dragend', () => { dragIds = null; renderList(); });
+    }
+
+    function renderList() {
+        const list = document.getElementById('lm-list');
+        if (!list) return;
+        let pos = 0;
+        list.innerHTML = work.map((w, i) => {
+            const n = w.removed ? '–' : ++pos;
+            const cls = ['lm-pack',
+                sel.has(w.uuid) ? 'lm-selected' : '',
+                i === cursor ? 'lm-cursor' : '',
+                w.removed ? 'lm-removed' : '',
+                dragIds && dragIds.includes(w.uuid) ? 'lm-dragging' : ''].join(' ');
+            return `<div class="${cls}" data-index="${i}" draggable="true">
+              <div class="lm-pack-num">${n}</div>
+              <div class="lm-pack-info">
+                <div class="lm-pack-uuid">${w.ref}</div>
+                <div class="lm-pack-title">${escapeHtml(w.title)}${w.removed ? ' <span class="lm-tag">sera supprimé</span>' : ''}</div>
+                ${w.description ? `<div class="lm-pack-desc">${escapeHtml(w.description).substring(0, 120)}${w.description.length > 120 ? '...' : ''}</div>` : ''}
+              </div>
+            </div>`;
+        }).join('') || '<div class="lm-empty">Aucun pack installé</div>';
+        const cur = list.querySelector('.lm-cursor');
+        if (cur) cur.scrollIntoView({ block: 'nearest' });
+        renderToolbar();
+    }
+
+    function renderToolbar() {
+        const bar = document.getElementById('lm-toolbar');
+        if (!bar) return;
+        const n = sel.size;
+        const chosen = work.filter(w => sel.has(w.uuid));
+        const allRemoved = n > 0 && chosen.every(w => w.removed);
+        const changes = changeCount();
+        const off = (c) => c ? '' : 'disabled';
+        bar.innerHTML = `
+          <button class="lm-btn lm-btn-sm" ${off(n)} onclick="LuniiManager.moveUp()" title="Alt + ↑">↑ Monter</button>
+          <button class="lm-btn lm-btn-sm" ${off(n)} onclick="LuniiManager.moveDown()" title="Alt + ↓">↓ Descendre</button>
+          <button class="lm-btn lm-btn-sm" ${off(n)} onclick="LuniiManager.moveToTop()">⬆ En premier</button>
+          <button class="lm-btn lm-btn-sm ${allRemoved ? '' : 'lm-btn-danger'}" ${off(n)} onclick="LuniiManager.remove()" title="Suppr">${allRemoved ? '↩ Rétablir' : '🗑 Retirer'}</button>
+          <button class="lm-btn lm-btn-sm" ${off(undoStack.length)} onclick="LuniiManager.undo()" title="Ctrl + Z">↶ Annuler</button>
+          <span class="lm-spacer"></span>
+          <span class="lm-install-hint">${n ? n + ' sélectionné' + (n > 1 ? 's' : '') : ''}</span>
+          <button class="lm-btn lm-btn-sm" ${off(changes && !applying)} onclick="LuniiManager.discard()">Abandonner</button>
+          <button class="lm-btn lm-btn-primary lm-btn-sm" ${off(changes && !applying)} onclick="LuniiManager.apply()">💾 Appliquer sur la Lunii${changes ? ' (' + changes + ')' : ''}</button>`;
+    }
+
+    function discardChanges() {
+        resetWork();
+        renderList();
+    }
+
+    async function applyChanges() {
+        if (!isDirty() || applying) return;
+        const removed = work.filter(w => w.removed);
+        const msg = removed.length
+            ? `Supprimer définitivement ${removed.length} pack${removed.length > 1 ? 's' : ''} de la Lunii ?\n\n` +
+              removed.map(w => '• ' + w.title).join('\n') + '\n\nCette action est irréversible.'
+            : 'Appliquer le nouvel ordre des packs sur la Lunii ?';
+        if (!confirm(msg)) return;
+        applying = true;
+        renderToolbar();
+        try {
+            // .pi d'abord : un pack absent du .pi est invisible, même si son dossier reste.
+            await writePackUuids(deviceHandle, work.filter(w => !w.removed).map(w => w.uuid));
+            const contentDir = await deviceHandle.getDirectoryHandle('.content');
+            for (const w of removed) {
+                try { await contentDir.removeEntry(w.ref, { recursive: true }); }
+                catch (e) { console.warn('Could not remove pack content:', w.ref, e); }
+            }
+            showNotification(removed.length ? 'Modifications appliquées' : 'Nouvel ordre enregistré');
+        } catch (e) {
+            showNotification(`Erreur: ${e.message}`, true);
+        } finally {
+            applying = false;
+            await refreshPacks();
+        }
+    }
+
+    function guardInstall() {
+        if (isDirty()) {
+            showNotification('Appliquez ou abandonnez d\'abord les modifications de la liste.', true);
+            return true;
+        }
+        return false;
     }
 
     async function installPackFromZip(file) {
+        if (guardInstall()) return;
         isInstalling = true;
         renderUI();
 
@@ -747,6 +987,7 @@
 
     async function refreshPacks() {
         packs = await loadAllPacks(deviceHandle);
+        resetWork();
         renderUI();
     }
 
@@ -768,6 +1009,7 @@
             deviceHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
             deviceInfo = await detectDevice(deviceHandle);
             packs = await loadAllPacks(deviceHandle);
+            resetWork();
             renderUI();
         } catch (e) {
             if (e.name !== 'AbortError') {
@@ -794,6 +1036,7 @@
     async function installPrepared() {
         const info = window.LUNII_AUTOINSTALL;
         if (!info || !info.path) return;
+        if (guardInstall()) return;
         try {
             // Resolve against the parent app URL (the component runs in an iframe).
             // Le composant est une iframe srcdoc (même origine que la page) : son
@@ -866,28 +1109,6 @@
             ? '<span class="lm-badge lm-badge-v3">V3</span>'
             : '<span class="lm-badge lm-badge-v2">V2</span>';
 
-        const packsHTML = packs.map((pack, i) => `
-      <div class="lm-pack" data-index="${i}">
-        <div class="lm-pack-arrows">
-          <button class="lm-arrow" onclick="LuniiManager.moveUp(${i})" ${i === 0 ? 'disabled' : ''} title="Monter">↑</button>
-          <button class="lm-arrow" onclick="LuniiManager.moveDown(${i})" ${i === packs.length - 1 ? 'disabled' : ''} title="Descendre">↓</button>
-        </div>
-        <div class="lm-pack-info">
-          <div class="lm-pack-uuid">${pack.ref}</div>
-          <div class="lm-pack-title">${escapeHtml(pack.title)}</div>
-          ${pack.description ? `<div class="lm-pack-desc">${escapeHtml(pack.description).substring(0, 120)}${pack.description.length > 120 ? '...' : ''}</div>` : ''}
-        </div>
-        <div class="lm-pack-actions">
-          <button class="lm-menu-btn" onclick="LuniiManager.toggleMenu(${i})" title="Actions">⋯</button>
-          <div class="lm-menu" id="lm-menu-${i}" style="display:none;">
-            <button onclick="LuniiManager.showDetails(${i})">ℹ️ Détails</button>
-            <button onclick="LuniiManager.moveToTop(${i})">⬆️ Mettre en premier</button>
-            <button class="lm-danger" onclick="LuniiManager.remove(${i})">🗑️ Supprimer</button>
-          </div>
-        </div>
-      </div>
-    `).join('');
-
         const prepared = window.LUNII_AUTOINSTALL;
         const preparedBtn = (prepared && prepared.path)
             ? `<button class="lm-btn lm-btn-primary lm-btn-install" onclick="LuniiManager.installPrepared()">
@@ -919,10 +1140,12 @@
         <button class="lm-btn lm-btn-sm" onclick="LuniiManager.refresh()" title="Actualiser">🔄</button>
       </div>
       ${installSection}
-      <div class="lm-pack-list">
-        ${packsHTML || '<div class="lm-empty">Aucun pack installé</div>'}
-      </div>
+      <div id="lm-toolbar" class="lm-toolbar"></div>
+      <div id="lm-list" class="lm-pack-list" tabindex="0" aria-label="Packs installés"></div>
+      <div class="lm-hint">Clic, Ctrl/Maj + clic : sélectionner · glisser : déplacer · Alt + ↑↓ : monter / descendre · Suppr : retirer · Ctrl + Z : annuler. Rien n'est écrit sur la Lunii avant « Appliquer ».</div>
     `;
+        bindList();
+        renderList();
     }
 
     function escapeHtml(str) {
@@ -931,15 +1154,9 @@
         return div.innerHTML;
     }
 
-    function toggleMenu(index) {
-        document.querySelectorAll('.lm-menu').forEach(m => { m.style.display = 'none'; });
-        const menu = document.getElementById(`lm-menu-${index}`);
-        if (menu) menu.style.display = menu.style.display === 'none' ? 'block' : 'none';
-    }
-
-    function showDetails(index) {
-        const pack = packs[index];
-        toggleMenu(index);
+    function showDetails() {
+        const pack = work[cursor];
+        if (!pack) return;
         alert(
             `🎧 Détails du pack\n\n` +
             `Titre: ${pack.title}\n` +
@@ -950,27 +1167,32 @@
         );
     }
 
-    // Close menus on outside click
-    document.addEventListener('click', (e) => {
-        if (!e.target.closest('.lm-menu-btn') && !e.target.closest('.lm-menu')) {
-            document.querySelectorAll('.lm-menu').forEach(m => { m.style.display = 'none'; });
-        }
-    });
-
     // ─── Public API ──────────────────────────────────────────────────────────
 
     window.LuniiManager = {
         connect: connectDevice,
         refresh: refreshPacks,
-        moveUp: movePackUp,
-        moveDown: movePackDown,
-        moveToTop: movePackToTop,
-        remove: deletePack,
-        toggleMenu: toggleMenu,
+        moveUp: () => moveSelection(-1),
+        moveDown: () => moveSelection(1),
+        moveToTop: moveSelectionToTop,
+        remove: toggleRemoveSelection,
+        undo: undo,
+        apply: applyChanges,
+        discard: discardChanges,
         showDetails: showDetails,
         handleFile: handleFileSelect,
         installPrepared: installPrepared,
         init: renderUI,
+        // Accès pour les tests Node (liste, sélection, application)
+        _list: {
+            load: (arr, handle) => { packs = arr; deviceHandle = handle || null; resetWork(); },
+            state: () => ({ order: work.map(w => w.uuid), removed: work.filter(w => w.removed).map(w => w.uuid),
+                            selected: work.filter(w => sel.has(w.uuid)).map(w => w.uuid), dirty: isDirty(), changes: changeCount() }),
+            drop: (ids, i, after) => dropMove(ids, i, after),
+            select: (i, ev) => selectRow(i, ev || {}),
+            packs: () => packs.map(p => p.uuid),
+            bind: () => { bindList(); renderList(); },
+        },
         // Fonctions pures exposées pour les tests (scripts Node)
         _internals: { v3Keys, convertFileForV3, detectPackForm, decryptFirstBlockV2,
                       encryptXxtea, decryptXxtea, v2ComputeSpecificKey, v2GenerateBt }

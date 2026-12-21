@@ -1419,7 +1419,23 @@ def _render_lunii_manager(autoinstall=None):
       @keyframes lm-spin {{ to {{ transform: rotate(360deg); }} }}
       
       /* Pack list */
-      .lm-pack-list {{ max-height: 500px; overflow-y: auto; }}
+      .lm-pack-list {{ max-height: 440px; overflow-y: auto; outline: none; border-radius: 8px; padding: 2px; }}
+      .lm-pack-list:focus {{ box-shadow: 0 0 0 1px rgba(102,126,234,0.5); }}
+      .lm-toolbar {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }}
+      .lm-toolbar .lm-btn:disabled {{ opacity: 0.35; cursor: default; }}
+      .lm-spacer {{ flex: 1; }}
+      .lm-btn-danger {{ color: #e85d5d; }}
+      .lm-hint {{ font-size: 11px; color: #777; margin-top: 8px; }}
+      .lm-pack {{ cursor: pointer; user-select: none; }}
+      .lm-pack.lm-selected {{ background: rgba(102,126,234,0.16); border-color: rgba(102,126,234,0.6); }}
+      .lm-pack.lm-cursor {{ box-shadow: inset 3px 0 0 #667eea; }}
+      .lm-pack.lm-removed {{ opacity: 0.5; }}
+      .lm-pack.lm-removed .lm-pack-title {{ text-decoration: line-through; }}
+      .lm-pack.lm-dragging {{ opacity: 0.4; }}
+      .lm-pack.lm-drop-before {{ box-shadow: 0 -3px 0 #667eea; }}
+      .lm-pack.lm-drop-after {{ box-shadow: 0 3px 0 #667eea; }}
+      .lm-pack-num {{ flex: 0 0 26px; text-align: center; color: #888; font-size: 13px; }}
+      .lm-tag {{ font-size: 11px; font-weight: 400; color: #e85d5d; margin-left: 8px; }}
       .lm-pack {{ display: flex; align-items: center; gap: 12px; padding: 12px; margin-bottom: 6px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; transition: border-color 0.2s; position: relative; }}
       .lm-pack:hover {{ border-color: rgba(102,126,234,0.3); }}
       
