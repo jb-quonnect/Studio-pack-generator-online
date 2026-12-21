@@ -45,7 +45,7 @@ F:\ (clé Lunii montée)
 | `si` | Sound Index — chemins des sons `000\XXXXXXXX` (12 o/asset) | oui (1er bloc) |
 | `rf/000/00000000…` | images BMP 4-bit RLE | oui (1er bloc) |
 | `sf/000/00000000…` | sons MP3 mono | oui (1er bloc) |
-| `bt` | Boot — 1ers 64 o de `ri` (déjà chiffré) re-chiffrés avec la **clé spécifique de l'appareil** | oui (double) |
+| `bt` | Boot — `min(64, taille)` premiers octets de `ri` (déjà chiffré) re-chiffrés avec la **clé spécifique de l'appareil**, sans rembourrage : un pack de 1 à 3 histoires a un `ri` et donc un `bt` de moins de 64 o | oui (double) |
 | `nm` | Night mode (fichier vide, présent seulement si dispo) | — |
 | `md` | Métadonnées YAML (title/uuid/ref…) — **lues par les outils, ignorées par le firmware** | non |
 
@@ -59,9 +59,9 @@ Lu par `getDeviceModel()` dans lunii_manager.js — `uint16` little-endian à l'
 
 | Valeur offset 0 | Modèle | Version chiffrement |
 |-----------------|--------|---------------------|
-| 1 | Lunii v1 | V2 (XXTEA clé commune) |
-| 3 | Lunii v2 | **V2** (XXTEA clé commune) |
+| 1 à 5 | Lunii v1 / v2 (3 sur l'appareil testé) | **V2** (XXTEA clé commune) |
 | 6 ou 7 | Lunii v3 | V3 (AES-CBC, voir §3) |
+| autre | inconnu | installation refusée |
 
 **Appareil testé** : offset 0 = `3` → **Lunii V2**, firmware `2.22` (offsets 6/8), UUID appareil aux octets `256..512` du `.md` (256 o) qui sert à calculer la *specific key* pour le `bt`.
 
@@ -106,7 +106,7 @@ Sur V3, l'octet 24 de l'en-tête `ni` (marqueur « pack d'usine ») doit valoir 
 
 Pour passer d'un pack V2 à un pack V3, Lunii.QT déchiffre le premier bloc avec la clé commune XXTEA puis le rechiffre en AES, et ignore le `bt` de l'archive. C'est la stratégie retenue pour l'appli : le serveur produit un seul format, chiffré pour la V2, et le navigateur le rechiffre à l'installation sur une V3. WebCrypto ne propose AES-CBC qu'avec rembourrage PKCS7 : chiffrer les 512 octets puis garder les 512 premiers octets du résultat donne le même chiffré.
 
-**Appareil de JB (V3, décembre 2026)** : livré avec un `.md` version 6 et le firmware 3.1.5. Le pack d'accueil `.onboarding/` est stocké en clair, ce qui ne permet pas de valider la clé. Un premier pack de test, chiffré par la méthode v6, a été copié le 21/12/2026, mais l'appareil n'a pas pu le lire : il restait bloqué sur l'écran d'initialisation. L'initialisation dans l'application mobile Lunii a ensuite effacé `.content/` et `.pi` (seul le pack offert est resté), mis à jour le firmware en 3.3.4 et réécrit le `.md` en version 7. Elle a aussi créé `.cfg`, `.logo`, `.syncextras`, `etc/wifi.prefs` et `st/ke`. Un second pack de test suit la méthode v7 avec le marqueur d'usine à 0.
+**Appareil de JB (V3, décembre 2026)** : livré avec un `.md` version 6 et le firmware 3.1.5. Le pack d'accueil `.onboarding/` est stocké en clair, ce qui ne permet pas de valider la clé. Un premier pack de test, chiffré par la méthode v6, a été copié le 21/12/2026, mais l'appareil n'a pas pu le lire : il restait bloqué sur l'écran d'initialisation. L'initialisation dans l'application mobile Lunii a ensuite effacé `.content/` et `.pi` (seul le pack offert est resté), mis à jour le firmware en 3.3.4 et réécrit le `.md` en version 7. Elle a aussi créé `.cfg`, `.logo`, `.syncextras`, `etc/wifi.prefs` et `st/ke`. Un second pack de test, chiffré par la méthode v7 avec le marqueur d'usine à 0, a été installé le 21/12/2026 : il s'affiche, se lit jusqu'au bout et revient au menu des histoires. Le code du navigateur produit un pack identique octet pour octet (28 fichiers et `bt`), à partir du ZIP V2 comme d'un pack en clair. Les tests `tests/test_lunii_manager_js.py` vérifient clé, IV et `bt` sur un `.md` fictif (v6 et v7) et déchiffrent le résultat avec OpenSSL.
 
 Conséquences : une V3 neuve doit être initialisée dans l'application mobile avant tout essai, et une synchronisation avec cette application peut effacer les packs installés par USB. Lunii.QT recommande d'éviter les mises à jour du firmware des V3, qui pourraient fermer cette possibilité.
 
@@ -135,7 +135,7 @@ Chaque **stage node** (44 o) :
 | 4 | int32 | index son dans `si` (`-1` si aucun) |
 | 8 | int32 | OK transition → position absolue dans `li` (`-1` = aucune) |
 | 12 | int32 | OK transition → nombre d'options |
-| 16 | int32 | OK transition → optionIndex sélectionné (`-1` = laisser la molette choisir) |
+| 16 | int32 | OK transition → optionIndex sélectionné (toujours ≥ 0 dans les packs de l'appli) |
 | 20 | int32 | HOME transition → position absolue dans `li` |
 | 24 | int32 | HOME transition → nombre d'options |
 | 28 | int32 | HOME transition → optionIndex |
@@ -148,8 +148,8 @@ Chaque **stage node** (44 o) :
 
 ### Sémantique des `controlSettings` (observée)
 
-- **Nœud menu / entrée** : `WHEEL=1 OK=1` (+ `HOME=1` sauf au sommet), `PAUSE=0 AUTOPLAY=0`. `optionIndex=-1` sur le menu racine = la molette fait défiler ; `optionIndex≥0` = saut automatique vers cette option. À vérifier : dans STUdio, `optionIndex=-1` désigne une option **au hasard** (`ActionNodeModel.js`), pas le défilement. JB observe que sa V2 démarre sur le premier épisode ; à confirmer sur plusieurs chapitres et sur la V3.
-- **Nœud d'histoire (playback)** : `WHEEL=0 OK=0 HOME=1 PAUSE=1 AUTOPLAY=1`, `okTransition=-1`, `homeTransition` → retour menu.
+- **Nœud menu / entrée** : `WHEEL=1 OK=1` (+ `HOME=1` sauf au sommet), `PAUSE=0 AUTOPLAY=0`. L'`optionIndex` d'une transition désigne l'option sur laquelle la molette arrive. Dans STUdio, `-1` signifie « option au hasard » (`ActionNodeModel.js`) : depuis le 21/12/2026 l'appli écrit toujours `0` pour arriver sur la première histoire ou le premier chapitre (vérifié sur la V3 : le pack de test démarre sur sa première histoire).
+- **Nœud d'histoire (playback)** : `WHEEL=0 OK=0 HOME=1 PAUSE=1 AUTOPLAY=1`. Dans l'appli, ses transitions OK (fin d'audio) et HOME pointent vers la liste qui contient l'histoire, avec `optionIndex` = position de l'histoire dans cette liste : on revient sur le titre de l'histoire jouée (vérifié sur la V3).
 - **Nœud d'annonce** (titre d'épisode) : comme un nœud menu, `okTransition` → nœud playback.
 
 C'est exactement le schéma que produit l'expansion `storyAudio` du convertisseur : chaque épisode devient **annonce (image + court audio) → playback (audio complet, sans image)**. Un `controlSettings` incohérent (ex. AUTOPLAY sur un menu, ou `optionIndex` hors bornes) est la **cause classique de plantage / NPE STUdio** — d'où la série de correctifs de l'historique git.
@@ -226,7 +226,7 @@ Ces points ne cassent pas le pack testé mais s'écartent de l'implémentation J
 
 1. **Pas de dédoublonnage par SHA1.** Java dédoublonne images *et* sons par hash ; le convertisseur écrit un asset **par nœud** (`build_audio_asset_list` : une entrée par stage node, même identique). Conséquence : packs plus lourds, transferts plus longs, risque d'approcher les limites sur de très gros packs. À porter si on veut coller à la référence.
 2. **1 seconde de silence ajoutée** en tête de chaque audio (`convert_audio_to_lunii_mp3`) — contournement d'une troncature firmware. Non standard : retarde la lecture et gonfle les fichiers. À réévaluer / rendre optionnel.
-3. **`BLANK_MP3` minuscule (~104 o) fait main** pour les nœuds sans audio, là où Java insère un vrai MP3 silencieux validé (mono/44100). Non déclenché sur le pack testé (les 65 sons étaient réels) mais risque si un nœud se retrouve sans audio.
+3. **Silence des nœuds sans audio** : depuis le 21/12/2026, `blank_mp3()` le génère avec ffmpeg (mono, 44,1 kHz, 64 kbps, sans ID3), comme la référence Java ; l'ancien `BLANK_MP3` fait main ne sert plus qu'en secours. Un audio d'histoire manquant ou non convertible arrête désormais la conversion au lieu d'être remplacé par du silence.
 4. **`md` réécrit à l'installation** par le JS en `packType: archive` + `installedBy: StudioPackGenerator`, perdant `description`/`ref` écrits par Python (`packType: custom`). Purement cosmétique (le firmware ignore `md`), mais c'est le marqueur qui identifie l'origine d'un pack.
 5. **`nm` et `.cleartext` non générés.** Correct pour la forme appareil (`.cleartext` = forme bibliothèque uniquement ; `nm` optionnel).
 

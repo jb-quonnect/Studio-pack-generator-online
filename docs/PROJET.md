@@ -4,7 +4,7 @@ Mis à jour le 21 décembre 2026. Ce document dit ce que fait l'appli, ce qui ma
 
 ## Ce que fait l'appli
 
-L'appli web fabrique des packs d'histoires audio pour les boîtes Lunii et les installe sur l'appareil depuis le navigateur. On part d'un podcast (recherche iTunes et Radio France, ou adresse d'un flux RSS), de fichiers audio ou d'un dossier zippé. On range les épisodes en chapitres dans un explorateur à glisser-déposer, l'appli génère les voix de navigation (Piper, ou gTTS en secours), puis convertit le pack au format natif Lunii. L'onglet « Ma Lunii » installe, trie et supprime les packs sur l'appareil branché en USB, avec Chrome ou Edge.
+L'appli web fabrique des packs d'histoires audio pour les boîtes Lunii et les installe sur l'appareil depuis le navigateur. On part d'un podcast (recherche iTunes et Radio France, ou adresse d'un flux RSS), de fichiers audio ou d'un dossier zippé. On range les épisodes en chapitres dans l'atelier : un explorateur à glisser-déposer, et à côté un panneau où l'on règle le titre, l'image et la voix de chaque chapitre ou histoire. La voix est générée (Piper, ou gTTS en secours) ou enregistrée par l'utilisateur. L'appli convertit ensuite le pack au format natif Lunii. L'onglet « Ma Lunii » installe, trie et supprime les packs sur l'appareil branché en USB, avec Chrome ou Edge.
 
 Le code est en Python avec Streamlit, hébergé sur Coolify à partir du Dockerfile (vérifié dans Coolify le 21/12/2026). Chaque push sur `main` part en production. Les statistiques de visite passent par Umami, qui fonctionne. Le site sert à JB et à quelques membres de la communauté des bidouilleurs Lunii. Le dépôt GitHub est public. C'est un projet personnel : aucune société ne doit être citée dans le dépôt ni sur le site.
 
@@ -15,16 +15,16 @@ Le code est en Python avec Streamlit, hébergé sur Coolify à partir du Dockerf
 | Recherche de podcasts (iTunes, Radio France) | Marche. Radio France passe par une API interne et un jeton écrit dans le code. |
 | Import d'un flux RSS | Marche. Deux épisodes de même titre s'écrasent. |
 | Import de fichiers audio ou d'un dossier zippé | Marche. Un ZIP de plus de deux niveaux est aplati ; les ZIP créés sur Mac ajoutent des fichiers parasites. |
-| Organiseur (explorateur à glisser-déposer) | Marche. Un second « Appliquer » dans l'éditeur peut aplatir les chapitres. |
-| Voix de navigation | Marche. Un échec de synthèse passe inaperçu et donne un pack partiellement muet. |
+| Atelier (explorateur à glisser-déposer et panneau de réglages) | Nouveau le 21/12/2026, testé en local. Un second « Appliquer » dans l'éditeur peut encore aplatir les chapitres. |
+| Voix de navigation | Marche, générée ou enregistrée par l'utilisateur. Un échec de synthèse est signalé après la génération. |
 | Simulateur | Approximatif : la touche maison revient toujours au début. |
-| Éditeur d'images (onglet « Modifier ») | Marche : couverture, chapitres et histoires, titre mis en page ou image importée, aperçu du rendu en 16 gris de la Lunii. |
-| Conversion Lunii V2 | Marche, vérifiée sur une Lunii V2 en juillet 2026. |
-| Gestionnaire « Ma Lunii » sur V2 | Marche. |
-| Lunii V3 | Ne marche pas encore. Méthode trouvée, test sur appareil en cours (voir plus bas). |
+| Éditeur d'images | Marche, depuis l'atelier : couverture, chapitres et histoires, titre mis en page ou image importée, aperçu du rendu en 16 gris de la Lunii. |
+| Conversion Lunii | Vérifiée sur une V2 en juillet 2026. Corrigée le 21/12/2026 (démarrage sur la première histoire, retour sur l'histoire jouée, `bt` des petits packs) : à revérifier sur la V2. |
+| Gestionnaire « Ma Lunii » sur V2 | Marche ; à revérifier avec les correctifs du 21/12/2026. |
+| Lunii V3 | Méthode validée sur l'appareil le 21/12/2026 avec un pack de test. L'installation par « Ma Lunii » reste à essayer sur la V3. |
 | ZIP « Studio » téléchargeable | Lisible par l'appli seulement : STUdio et les autres lecteurs ne retrouvent pas les fichiers audio des histoires. |
 
-Le défaut le plus grave touche le serveur : tous les visiteurs partagent le même dossier de travail. Un nouveau visiteur efface les fichiers de celui qui génère un pack, et un pack peut contenir les fichiers d'un autre. Le détail de ce point et des autres défauts est dans [AUDIT-2026-12.md](AUDIT-2026-12.md).
+Chaque visiteur a désormais son propre dossier de travail (corrigé le 21/12/2026). Les défauts restants sont dans [AUDIT-2026-12.md](AUDIT-2026-12.md).
 
 ## La Lunii V3
 
@@ -34,7 +34,7 @@ L'outil Lunii.QT publie une méthode pour ce type d'appareil, qui dépend de la 
 
 Le 21 décembre, un premier pack de test a été copié sur la Lunii, alors en firmware 3.1.5 avec un `.md` version 6. La Lunii est restée bloquée sur son écran d'initialisation : elle exige l'application mobile au premier démarrage. JB a créé un second compte Lunii, le premier ayant atteint la limite de trois appareils, et a initialisé l'appareil. Cette initialisation a effacé le pack de test, installé le pack offert par Lunii, mis à jour le firmware en 3.3.4 et fait passer le `.md` en version 7.
 
-Un second pack de test est prêt, chiffré selon la méthode de la version 7. Le marqueur « pack d'usine » de son en-tête vaut 0 : un utilisateur de Lunii.QT a montré en novembre 2026 que ce réglage rend un pack lisible sur une V3 en firmware 3.3.4. Il reste à l'installer, avec l'accord de JB, puis à vérifier qu'il se lance et se termine sans erreur.
+Le 21 décembre, un second pack de test, chiffré selon la méthode de la version 7 avec le marqueur « pack d'usine » à 0, a été installé avec l'accord de JB. Il s'affiche, se lit jusqu'au bout, démarre sur sa première histoire et revient au menu des histoires en fin de lecture. « Ma Lunii » applique maintenant cette méthode à l'installation : le navigateur lit le `.md`, rechiffre chaque fichier en AES et écrit le `bt`. Le résultat est identique octet pour octet au pack qui a fonctionné.
 
 Deux risques sont à surveiller : une synchronisation avec l'application mobile peut effacer les packs installés par USB, et une mise à jour du firmware peut fermer la méthode.
 
@@ -48,21 +48,21 @@ Prises le 21 décembre 2026 :
 - le dépôt reste public, sous réserve de l'audit juridique ([AUDIT-JURIDIQUE.md](AUDIT-JURIDIQUE.md)) ;
 - c'est un projet personnel : aucune mention de société dans le dépôt ni sur le site ;
 - le code est publié sous licence PolyForm Noncommercial 1.0.0, au nom du pseudo « jbq » : partage autorisé, sans usage commercial, avec citation de la source ;
-- on garde l'import de dossier zippé ; on retire l'onglet Extraction, le sélecteur basique/expert, le diagnostic affiché aux visiteurs et le choix V2/V3 avec saisie de clés AES (fait le 21/12/2026).
+- on garde l'import de dossier zippé ; on retire l'onglet Extraction, le sélecteur basique/expert, le diagnostic affiché aux visiteurs et le choix V2/V3 avec saisie de clés AES (fait le 21/12/2026) ;
+- l'atelier se limite à un arbre de chapitres et d'histoires, sans histoire interactive ; chaque titre peut avoir une voix générée ou la voix de l'utilisateur ;
+- l'option « Mode nuit » est retirée : elle n'avait aucun effet sur le pack Lunii.
 
 ## Prochaines étapes
 
-1. Installer le second pack de test sur la Lunii V3 et lire le résultat. S'il est bon, ajouter la V3 au gestionnaire « Ma Lunii » : le navigateur rechiffre le pack au moment de l'installation, selon la version du `.md`, et met le marqueur d'usine à 0. Le serveur continue de produire un seul format.
-2. Donner à chaque visiteur son propre dossier de travail, vider le dossier de sortie avant chaque génération et oublier le pack Lunii converti quand le pack change.
-3. Rendre la génération fiable : ne plus tronquer les titres, afficher les échecs de conversion et de synthèse vocale, nommer les épisodes RSS sans collision, corriger l'organiseur et la limite de profondeur.
-4. Protéger le serveur : filtrer les adresses que le serveur télécharge, ajouter des délais maximaux et des plafonds de taille, sortir le jeton Radio France du code, corriger la mention légale.
-5. Figer les versions des dépendances, faire vérifier l'appli elle-même par le contrôle de santé Docker, ajouter des tests automatiques sur la conversion Lunii. Le retrait des fonctions inutilisées est fait ; le mode nuit reste à tester sur la Lunii.
-6. Vérifier sur une Lunii la position de la molette à l'entrée d'un chapitre. Le générateur utilise une valeur que STUdio interprète comme « option au hasard ».
+1. Tester sur la V2 et sur la V3 : un pack de 1 à 3 histoires, un pack avec chapitres, l'atelier (voix enregistrée, images) et l'installation par « Ma Lunii ».
+2. Rendre la génération fiable : ne plus tronquer les titres, nommer les épisodes RSS sans collision, empêcher l'éditeur de réappliquer un ancien état de l'organiseur.
+3. Protéger le serveur : filtrer les adresses que le serveur télécharge, ajouter des délais maximaux et des plafonds de taille, sortir le jeton Radio France du code, corriger la mention légale.
+4. Figer les versions des dépendances, faire vérifier l'appli elle-même par le contrôle de santé Docker.
+5. Défauts mineurs connus : une régénération donne un nouvel UUID, donc un second pack sur l'appareil au lieu de remplacer le premier ; le ZIP « Studio » reste illisible par STUdio.
 
 ## Questions ouvertes
 
 - Le dépôt GitHub est rangé sous un compte dont le nom contient celui de la société. JB ne veut pas le déplacer pour l'instant (21/12/2026).
-- Le mode nuit sert-il sur la Lunii ?
 
 ## Documents du projet
 

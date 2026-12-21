@@ -29,3 +29,12 @@ Licence : PolyForm Noncommercial 1.0.0 au nom du pseudo « jbq » (fichier `LICE
 Éditeur d'images gardé et amélioré. Défaut trouvé au passage : l'image Docker n'installait aucune police, donc toutes les vignettes de titre générées en production avaient un texte de 10 px. Ajout de `fonts-dejavu-core` et d'un repli à la bonne taille. Le texte des vignettes s'ajuste désormais à l'image ; l'éditeur couvre aussi les chapitres, montre le rendu en 16 gris de la Lunii, avertit quand texte et fond se confondent, respecte l'orientation des photos et propose « image entière » ou « plein écran ».
 
 Le projet est personnel : toute mention de la société a été retirée du dépôt. Elle subsiste dans l'historique git et dans le nom du compte GitHub qui héberge le dépôt. Licence proposée : PolyForm Noncommercial 1.0.0, en attente de confirmation.
+
+**Soir, V3 validée et atelier.** JB a vérifié le second pack de test sur la V3 : il s'affiche, démarre sur la première histoire, se lit jusqu'au bout et revient au menu. « Ma Lunii » rechiffre désormais les packs pour la V3 à l'installation ; le code du navigateur produit un pack identique octet pour octet à celui qui a fonctionné.
+
+Vérification de la conversion pour tous les modèles par un agent de relecture, puis par un banc de huit packs (plat, une histoire, chapitres, sans voix, accents, dix niveaux, titres en double). Corrigés : `optionIndex` -1, retour en fin d'histoire, chapitres vides, `bt` des petits packs, silence des nœuds sans audio, audio manquant, fins de ligne du `md`, versions de `.md` 2, 4 et 5. Le détail est dans AUDIT-2026-12.md. Option « Mode nuit » retirée : elle n'avait aucun effet sur le pack Lunii. Dossier de travail propre à chaque visiteur.
+
+Atelier de construction : l'explorateur garde le glisser-déposer, un panneau à côté règle le titre, l'image et la voix de l'élément sélectionné (voix générée, ou enregistrée au micro, ou fichier importé), pour les trois sources d'import et pour l'éditeur. Les images portant le nom d'un fichier audio lui sont associées à l'import.
+
+Premiers tests automatiques (`tests/`, 38 tests unittest) : génération, navigation lue dans les fichiers `ni`/`li`, chiffrement V3 et `bt` du JS exécuté par Node sur un `.md` fictif, panneau de l'atelier, trois vues de l'appli. L'explorateur lui-même n'a pas été testé dans un navigateur. À tester par JB : la V2 ce soir.
+
