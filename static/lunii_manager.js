@@ -737,7 +737,7 @@
         el.className = 'lm-notification ' + (isError ? 'lm-error' : 'lm-success');
         el.style.display = 'block';
         clearTimeout(notificationTimeout);
-        notificationTimeout = setTimeout(() => { el.style.display = 'none'; }, 4000);
+        notificationTimeout = setTimeout(() => { el.style.display = 'none'; }, isError ? 15000 : 4000);
     }
 
     function updateInstallStatus(msg) {
@@ -796,8 +796,16 @@
         if (!info || !info.path) return;
         try {
             // Resolve against the parent app URL (the component runs in an iframe).
-            const base = document.referrer || window.location.href;
+            // Le composant est une iframe srcdoc (même origine que la page) : son
+            // propre href vaut « about:srcdoc » et document.referrer peut être vide
+            // ou réduit à l'origine selon la politique de référent. On part donc de
+            // l'adresse de la page parente.
+            let base = '';
+            try { base = window.parent.location.href; } catch (_) {}
+            if (!base || base.startsWith('about:')) base = document.referrer;
+            if (!base || base.startsWith('about:')) base = window.location.origin;
             const url = new URL(info.path, base).href;
+            console.log('installPrepared: fetch', url);
 
             isInstalling = true;
             renderUI();
@@ -810,6 +818,7 @@
             window.LUNII_AUTOINSTALL = null;  // consume: don't offer it again
             await installPackFromZip(blob);
         } catch (e) {
+            console.error('installPrepared error:', e);
             isInstalling = false;
             showNotification('Erreur: ' + e.message, true);
             renderUI();

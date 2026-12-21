@@ -21,7 +21,7 @@ Le code est en Python avec Streamlit, hébergé sur Coolify à partir du Dockerf
 | Éditeur d'images | Marche, depuis l'atelier : couverture, chapitres et histoires, titre mis en page ou image importée, aperçu du rendu en 16 gris de la Lunii. |
 | Conversion Lunii | Vérifiée sur une V2 en juillet 2026. Corrigée le 21/12/2026 (démarrage sur la première histoire, retour sur l'histoire jouée, `bt` des petits packs) : à revérifier sur la V2. |
 | Gestionnaire « Ma Lunii » sur V2 | Marche ; à revérifier avec les correctifs du 21/12/2026. |
-| Lunii V3 | Méthode validée sur l'appareil le 21/12/2026 avec un pack de test. L'installation par « Ma Lunii » reste à essayer sur la V3. |
+| Lunii V3 | Validée sur l'appareil le 21/12/2026. Un pack Radio France (« Grandir avec Doudou ») converti par l'appli et installé par « Ma Lunii » (bouton « Installer un autre pack (.zip) ») s'affiche, se lit, survit à l'extinction. Le bouton « Installer sur ma Lunii » de l'étape 4 n'a pas fonctionné (voir étape 2 ci-dessous). |
 | ZIP « Studio » téléchargeable | Lisible par l'appli seulement : STUdio et les autres lecteurs ne retrouvent pas les fichiers audio des histoires. |
 
 Chaque visiteur a désormais son propre dossier de travail (corrigé le 21/12/2026). Les défauts restants sont dans [AUDIT-2026-12.md](AUDIT-2026-12.md).
@@ -61,14 +61,19 @@ Prises le 21 décembre 2026 :
    - V3 : installation complète d'un nouveau pack par « Ma Lunii », jamais faite par l'écran du site (le pack de test 1479FCC3 est encore sur l'appareil).
    - V3 : ne pas accepter la réparation Windows, installer un pack, éjecter proprement, rebrancher : le pack est-il toujours là, le popup revient-il ? (les packs de test ont disparu le 21/12/2026 après une réparation du lecteur, voir JOURNAL.md).
    En cas d'échec, noter le modèle, le pack, l'écran ou le message affiché, et à quel moment de la navigation.
-2. Rendre la génération fiable : ne plus tronquer les titres, nommer les épisodes RSS sans collision, empêcher l'éditeur de réappliquer un ancien état de l'organiseur.
-3. Protéger le serveur : filtrer les adresses que le serveur télécharge, ajouter des délais maximaux et des plafonds de taille, sortir le jeton Radio France du code, corriger la mention légale.
-4. Figer les versions des dépendances, faire vérifier l'appli elle-même par le contrôle de santé Docker.
-5. Défauts mineurs connus : une régénération donne un nouvel UUID, donc un second pack sur l'appareil au lieu de remplacer le premier ; le ZIP « Studio » reste illisible par STUdio.
+2. Retours de JB après l'essai V3 du 21/12/2026 :
+   - Installation directe : après « Installer sur ma Lunii » (étape 4), rien ne s'installait ; il a fallu télécharger le pack puis le choisir par « Installer un autre pack (.zip) ». Cause non établie, à reproduire dans un navigateur. Le `fetch` du ZIP préparé partait de `document.referrer`, qui peut être vide dans l'iframe du composant : il part maintenant de l'adresse de la page parente, et les erreurs restent affichées 15 s. À vérifier sur l'appareil.
+   - Étapes 3 et 4 de « Créer un pack » mal expliquées : l'étape 3 (télécharger le pack Studio) paraît inutile puisqu'il faut toujours reconvertir au format Lunii. Une fois la conversion finie, l'étape 4 se replie et cache le téléchargement et l'installation. À repenser : un seul bloc « Pour ma Lunii » qui reste ouvert, le ZIP Studio en option.
+   - Bug d'affichage en revenant sur « Créer un pack » après une installation : l'atelier s'affiche vide à gauche (arbre et contenu absents), seul le panneau « Accueil du pack » est visible. Probable perte d'état du composant explorateur quand on quitte la vue ; à reproduire.
+   - Simulateur de navigation à revoir : auditer l'ergonomie, les bugs et les incohérences avec la navigation réelle, puis proposer des améliorations.
+3. Rendre la génération fiable : ne plus tronquer les titres, nommer les épisodes RSS sans collision, empêcher l'éditeur de réappliquer un ancien état de l'organiseur.
+4. Protéger le serveur : filtrer les adresses que le serveur télécharge, ajouter des délais maximaux et des plafonds de taille, sortir le jeton Radio France du code, corriger la mention légale.
+5. Figer les versions des dépendances, faire vérifier l'appli elle-même par le contrôle de santé Docker.
+6. Défauts mineurs connus : une régénération donne un nouvel UUID, donc un second pack sur l'appareil au lieu de remplacer le premier ; le ZIP « Studio » reste illisible par STUdio.
 
 ## Questions ouvertes
 
-- Pourquoi le lecteur de la Lunii V3 est-il signalé « à réparer » dès le premier branchement, et la réparation Windows détache-t-elle les packs ? Le popup est apparu avant toute installation de notre part (21/12/2026).
+- Pourquoi le lecteur de la Lunii V3 était-il signalé « à réparer » dès le premier branchement, et la réparation Windows a-t-elle détaché les packs ? Le popup est apparu avant toute installation de notre part. Après la réinstallation d'un pack, une extinction propre et un rebranchement, le popup n'est pas revenu et les packs étaient présents (21/12/2026) : cause toujours inconnue, à surveiller.
 
 - Le dépôt GitHub est rangé sous un compte dont le nom contient celui de la société. JB ne veut pas le déplacer pour l'instant (21/12/2026).
 

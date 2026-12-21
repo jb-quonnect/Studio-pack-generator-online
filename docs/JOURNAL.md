@@ -49,3 +49,7 @@ Les `.CHK` contiennent des morceaux de packs sans nom : une archive tar du pack 
 Correctif dans `lunii_manager.js` : si l'installation échoue avant l'ajout au `.pi`, le dossier du pack à moitié écrit est supprimé. Tests : 38 OK.
 
 Test à faire : ne pas accepter la réparation Windows, installer un pack avec « Ma Lunii », éjecter proprement, rebrancher. Un popup au premier branchement après l'appli officielle seule indiquerait que c'est la Lunii qui laisse le lecteur sale ; un popup seulement après nos installations ferait chercher un défaut d'écriture côté navigateur.
+
+**Essai du pack Radio France sur la V3.** JB a cherché « Grandir avec Doudou » (France Inter), l'a converti, puis installé sur la V3. Le bouton « Installer sur ma Lunii » de l'étape 4 n'a rien déclenché ; il a téléchargé le ZIP Lunii et l'a choisi par « Installer un autre pack (.zip) » : le pack s'installe, la navigation fonctionne, la première histoire se lit jusqu'au bout. Après extinction et redémarrage, tous les packs sont là ; après un rebranchement en USB, le popup de réparation n'est plus revenu.
+
+Retours notés dans PROJET.md (étape 2) : étapes 3 et 4 confuses, l'étape 4 se replie après la conversion, bug d'affichage au retour sur « Créer un pack » après une installation, simulateur à auditer. Pour l'installation directe, le `fetch` du ZIP préparé part maintenant de l'adresse de la page parente au lieu de `document.referrer`, et les messages d'erreur restent 15 s. Non vérifié dans un navigateur.
