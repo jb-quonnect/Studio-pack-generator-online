@@ -311,6 +311,27 @@ def forget_lunii_conversion():
     st.session_state.lunii_zip_filename = None
 
 
+def adopt_pack_info(source_sig: str, title: str, description: str = ""):
+    """Pré-remplit titre et description du pack depuis la source (podcast, ZIP).
+
+    Une seule fois par source : les modifications de l'utilisateur ensuite
+    ne sont pas écrasées, mais un changement de source repart de la nouvelle.
+    """
+    if st.session_state.get('pack_info_sig') == source_sig:
+        return
+    import html
+    import re
+    desc = html.unescape(re.sub(r"<[^>]+>", " ", description or ""))
+    desc = re.sub(r"\s+", " ", desc).strip()
+    st.session_state.pack_info_sig = source_sig
+    st.session_state.pack_title = (title or "").strip() or "Mon Pack"
+    st.session_state.pack_description = desc[:500]
+    # Les champs gardent leur valeur d'un rerun à l'autre : on les réaligne.
+    for prefix in ("files", "zip", "rss"):
+        st.session_state[f"{prefix}_title_input"] = st.session_state.pack_title
+        st.session_state[f"{prefix}_desc_input"] = st.session_state.pack_description
+
+
 def init_session_state():
     """Initialise l'état de session Streamlit."""
     if 'initialized' not in st.session_state:
@@ -524,6 +545,7 @@ def render_file_upload():
 
     # Pack settings
     st.markdown("---")
+    adopt_pack_info("files", "Mon Pack")
     render_pack_settings(key_prefix="files")
 
     if not audio_files:
@@ -629,8 +651,8 @@ def render_zip_upload():
         st.error("❌ Erreur lors de l'extraction du ZIP")
         return
 
-    if st.session_state.pack_title == "Mon Pack":
-        st.session_state.pack_title = tree.display_name
+    adopt_pack_info("zip:" + signature,
+                    clean_name(os.path.splitext(uploaded_zip.name)[0]) or tree.display_name)
 
     items, folders, flattened = _tree_to_org(tree)
     org_init("zip", items, folders, signature=signature)
@@ -831,8 +853,7 @@ def render_rss_input():
 
         # Pack settings
         st.markdown("---")
-        if st.session_state.get('pack_title', 'Mon Pack') == 'Mon Pack':
-            st.session_state.pack_title = feed.title
+        adopt_pack_info("rss:" + _rss_signature(feed), feed.title, feed.description)
         render_pack_settings(key_prefix="rss")
 
         st.markdown("---")
@@ -963,7 +984,7 @@ def generate_pack_from_files(audio_files, image_files, state: OrgState):
     # Build options
     options = BuildOptions(
         title=st.session_state.pack_title,
-        description=st.session_state.get('desc_input', ''),
+        description=st.session_state.get('pack_description', ''),
         normalize_audio=st.session_state.get('normalize_audio', True),
         add_delay=st.session_state.get('add_delay', False),
         night_mode=st.session_state.get('night_mode', False),
@@ -1046,7 +1067,7 @@ def generate_pack_from_zip(tree: TreeNode, state: OrgState):
     # Build options
     options = BuildOptions(
         title=st.session_state.pack_title,
-        description=st.session_state.get('desc_input', ''),
+        description=st.session_state.get('pack_description', ''),
         normalize_audio=st.session_state.get('normalize_audio', True),
         add_delay=st.session_state.get('add_delay', False),
         night_mode=st.session_state.get('night_mode', False),
@@ -1187,7 +1208,7 @@ def generate_pack_from_rss(feed: RssFeed, state: OrgState):
     # ── Build options ─────────────────────────────────────────────────────────
     options = BuildOptions(
         title=pack_title,
-        description=feed.description[:200] if feed.description else "",
+        description=st.session_state.get("pack_description", ""),
         normalize_audio=st.session_state.get('normalize_audio', True),
         add_delay=st.session_state.get('add_delay', False),
         night_mode=st.session_state.get('night_mode', False),
@@ -1308,6 +1329,34 @@ def render_lunii_conversion():
         _run_lunii_conversion()
 
 
+def _with_current_pack_info(zip_data: bytes) -> bytes:
+    """Reporte le titre et la description actuels dans le story.json du ZIP.
+
+    Le titre peut avoir été modifié après la génération : c'est celui du ZIP
+    qui devient le nom du pack sur la Lunii.
+    """
+    import io
+    import json
+    import zipfile
+    try:
+        src = zipfile.ZipFile(io.BytesIO(zip_data))
+        story = json.loads(src.read('story.json'))
+        title = (st.session_state.get('pack_title') or '').strip()
+        if title:
+            story['title'] = title
+        story['description'] = st.session_state.get('pack_description', '')
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                data = json.dumps(story, ensure_ascii=False, indent=2).encode('utf-8') \
+                    if info.filename == 'story.json' else src.read(info.filename)
+                dst.writestr(info, data)
+        return out.getvalue()
+    except Exception as e:
+        logger.warning(f"Titre non reporté dans le ZIP : {e}")
+        return zip_data
+
+
 def _run_lunii_conversion():
     """Execute the Lunii conversion with progress tracking."""
     import tempfile
@@ -1322,7 +1371,7 @@ def _run_lunii_conversion():
     try:
         # Write current pack ZIP to temp file
         with tempfile.NamedTemporaryFile(suffix='.zip', delete=False) as tmp:
-            tmp.write(st.session_state.output_zip_data)
+            tmp.write(_with_current_pack_info(st.session_state.output_zip_data))
             tmp_path = tmp.name
         
         # Run conversion

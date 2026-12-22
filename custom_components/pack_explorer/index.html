@@ -586,6 +586,16 @@
     const order = packOrder();
     const nKept = S.items.filter((i) => i.folder !== DROPPED).length;
     const nDropped = S.items.length - nKept;
+
+    // Le rendu reconstruit tout : on garde la position de défilement des deux
+    // volets (sauf dans la liste quand on change de dossier) et la hauteur de
+    // la page, sinon chaque clic ramène en haut.
+    const oldTree = root.querySelector(".px-tree");
+    const oldList = root.querySelector(".px-list");
+    const keepTree = oldTree ? oldTree.scrollTop : 0;
+    const keepList = oldList && lastRenderedDir === S.current ? oldList.scrollTop : 0;
+    lastRenderedDir = S.current;
+    root.style.minHeight = root.offsetHeight + "px";
     root.innerHTML = "";
 
     // Barre d'outils
@@ -802,8 +812,12 @@
     root.appendChild(hint);
 
     bindToolbar(bar);
+    tree.scrollTop = keepTree;
+    list.scrollTop = keepList;
+    root.style.minHeight = "";
     fitFrame();
   }
+  let lastRenderedDir = null;
 
   // Hauteur du cadre : mesurée, avec un plancher. Au retour sur la vue, le rendu
   // peut avoir lieu pendant que l'iframe est masquée ; scrollHeight vaut alors 0
@@ -997,6 +1011,8 @@
       S.clipboard = null;
       S.undo = [];
       if (!S.selected.size) S.filter = "";
+    } else if (document.querySelector(".px-edit")) {
+      return;   // renommage en cours : un simple rerun ne doit pas détruire le champ
     }
     render();
   });
