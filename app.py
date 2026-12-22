@@ -57,6 +57,7 @@ from modules.tts_engine import get_tts_engine
 from modules.pack_builder import PackBuilder, BuildOptions, parse_folder_to_tree, TreeNode
 from ui.organizer import OrgItem, OrgFolder, OrgState, ROOT, build_children, get_state as get_org_state, init_state as org_init, reset_state as org_reset
 from ui.workspace import render_workspace
+from ui.progress import TimedProgress
 from modules.zip_handler import extract_zip, get_zip_info
 from modules.rss_handler import parse_rss_feed, RssFeed, download_episode_audio
 from modules.story_generator import load_story_pack
@@ -989,19 +990,15 @@ def generate_pack_from_files(audio_files, image_files, state: OrgState):
     )
     
     # Progress bar
-    progress_bar = st.progress(0, text="Démarrage...")
-    
-    def update_progress(progress: float, message: str):
-        progress_bar.progress(progress, text=message)
-    
-    options.progress_callback = update_progress
+    progress_bar = TimedProgress("Démarrage...")
+    options.progress_callback = progress_bar
     
     # Build pack
     get_session_manager().clear_output()  # pas de reste du pack précédent
     builder = PackBuilder(options)
     
     if builder.build_from_tree(root):
-        progress_bar.progress(1.0, text="Terminé!")
+        progress_bar.done()
         
         zip_path = builder.get_output_zip_path()
         st.session_state.generation_complete = True
@@ -1072,19 +1069,15 @@ def generate_pack_from_zip(tree: TreeNode, state: OrgState):
     )
     
     # Progress bar
-    progress_bar = st.progress(0, text="Démarrage...")
-    
-    def update_progress(progress: float, message: str):
-        progress_bar.progress(progress, text=message)
-    
-    options.progress_callback = update_progress
+    progress_bar = TimedProgress("Démarrage...")
+    options.progress_callback = progress_bar
     
     # Build pack
     get_session_manager().clear_output()  # pas de reste du pack précédent
     builder = PackBuilder(options)
     
     if builder.build_from_tree(tree):
-        progress_bar.progress(1.0, text="Terminé!")
+        progress_bar.done()
         
         zip_path = builder.get_output_zip_path()
         st.session_state.generation_complete = True
@@ -1132,31 +1125,39 @@ def generate_pack_from_rss(feed: RssFeed, state: OrgState):
 
     eps_to_download = [item.payload for item in kept]
 
-    # Progress tracking
-    total_steps = len(eps_to_download) + 5
-    current_step = 0
-    progress_bar = st.progress(0, text="Préparation...")
-    
-    def update_progress(step: int, message: str):
-        nonlocal current_step
-        current_step = step
-        progress_bar.progress(min(current_step / total_steps, 0.99), text=message)
-    
+    # Progression : téléchargements puis génération, pesés en temps estimé
+    # (taille supposée d'après la durée de l'épisode, 128 kb/s).
+    def est_mb(ep) -> float:
+        return (ep.duration or 900) * 16000 / 1_048_576
+    dl_total = 0.5 + sum(0.3 + 0.2 * est_mb(ep) for ep in eps_to_download)
+    build_est = 1.0 + sum(0.15 + 0.25 * est_mb(ep) + 1.9 for ep in eps_to_download)
+    dl_share = dl_total / (dl_total + build_est)
+    progress_bar = TimedProgress("Préparation...")
+    dl_done = 0.0
+
+    def update_download(message: str, weight: float = 0.0):
+        nonlocal dl_done
+        dl_done += weight
+        progress_bar(min(dl_done / dl_total, 1.0) * dl_share * 0.99, message)
+
     # Download feed image
-    update_progress(1, "Téléchargement de l'image du podcast...")
+    update_download("Téléchargement de l'image du podcast…")
     feed_image_path = download_feed_image(feed, input_folder)
+    update_download("Image du podcast téléchargée", 0.5)
     
     # Download all episode audio + images
     st.info(f"📥 Téléchargement de {len(eps_to_download)} épisode(s)...")
     
     for i, ep in enumerate(eps_to_download):
-        update_progress(i + 2, f"Téléchargement: {ep.title[:40]}...")
+        update_download(f"Téléchargement {i + 1}/{len(eps_to_download)} : {ep.title[:40]}")
         if not download_episode_audio(ep, input_folder):
             st.warning(f"⚠️ Impossible de télécharger: {ep.title}")
         else:
             download_episode_image(ep, input_folder)
+        update_download(f"Épisode {i + 1}/{len(eps_to_download)} téléchargé",
+                        0.3 + 0.2 * est_mb(ep))
     
-    update_progress(len(eps_to_download) + 2, "Construction de la structure...")
+    update_download("Construction de la structure...")
     
     # ── Build tree ────────────────────────────────────────────────────────────
     pack_title = st.session_state.pack_title or feed.title
@@ -1213,20 +1214,16 @@ def generate_pack_from_rss(feed: RssFeed, state: OrgState):
     )
     
     def build_progress(progress: float, message: str):
-        update_progress(
-            len(eps_to_download) + 3 + int(progress * 2),
-            message
-        )
-    
+        progress_bar(dl_share + (1 - dl_share) * progress, message)
+
     options.progress_callback = build_progress
     
     # ── Generate pack ─────────────────────────────────────────────────────────
-    update_progress(len(eps_to_download) + 3, "Génération du pack...")
     get_session_manager().clear_output()  # pas de reste du pack précédent
     builder = PackBuilder(options)
     
     if builder.build_from_tree(root):
-        progress_bar.progress(1.0, text="Terminé!")
+        progress_bar.done()
         
         zip_path = builder.get_output_zip_path()
         st.session_state.generation_complete = True
@@ -1358,12 +1355,7 @@ def _run_lunii_conversion():
     """Execute the Lunii conversion with progress tracking."""
     import tempfile
     
-    progress_bar = st.progress(0, text="Démarrage de la conversion...")
-    status_text = st.empty()
-    
-    def update_progress(progress: float, message: str):
-        progress_bar.progress(min(progress, 1.0), text=message)
-        status_text.caption(message)
+    update_progress = TimedProgress("Démarrage de la conversion...")
     
     try:
         # Write current pack ZIP to temp file

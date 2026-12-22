@@ -12,7 +12,7 @@ Orchestrates the complete pack generation process:
 import os
 import logging
 from pathlib import Path
-from typing import Optional, List, Callable
+from typing import Optional, List, Callable, Tuple
 from dataclasses import dataclass, field
 
 from .utils import clean_name, is_audio_file, is_special_file, generate_uuid
@@ -108,8 +108,10 @@ class PackBuilder:
         )
         
         # Track progress
-        self._total_steps = 0
-        self._current_step = 0
+        self._total_weight = 1.0
+        self._done_weight = 0.0
+        self._n_nodes = 0
+        self._node_done = 0
         
         # File counter for warning
         self._files_generated = 0
@@ -117,13 +119,61 @@ class PackBuilder:
         # Problèmes non bloquants à montrer à l'utilisateur (voix manquantes…)
         self.warnings: List[str] = []
     
-    def _update_progress(self, message: str):
-        """Update progress callback if set."""
-        if self.options.progress_callback:
-            progress = self._current_step / max(self._total_steps, 1)
-            self.options.progress_callback(progress, message)
-        self._current_step += 1
-    
+    # ── Avancement ───────────────────────────────────────────────────────────
+    # Chaque tâche pèse un temps estimé (en secondes) : conversion audio
+    # proportionnelle à la taille du fichier, voix de menu synthétisée ≈ 1,5 s,
+    # image générée ≈ 0,3 s. La jauge suit donc le travail réel et non le
+    # nombre de nœuds ; l'interface en déduit le temps restant.
+    PHASES = ("Conversion des fichiers", "Voix et images des menus",
+              "Assemblage du pack", "Création du ZIP")
+
+    @staticmethod
+    def _size_mb(path: Optional[str]) -> float:
+        try:
+            return os.path.getsize(path) / 1_048_576 if path and os.path.exists(path) else 0.0
+        except OSError:
+            return 0.0
+
+    def _process_weight(self, node: TreeNode) -> float:
+        w = 0.05
+        for f in (node.audio_file, node.item_audio):
+            if f and os.path.exists(f):
+                w += 0.15 + 0.25 * self._size_mb(f)
+        for f in (node.item_image,):
+            if f and os.path.exists(f):
+                w += 0.1
+        return w
+
+    def _nav_weight(self, node: TreeNode) -> float:
+        w = 0.05
+        if not node.item_audio and self.options.generate_missing_audio:
+            w += 1.5
+        if not node.item_image and self.options.generate_missing_images:
+            w += 0.3
+        return w
+
+    def _plan(self, node: TreeNode, depth: int = 0):
+        """Totaux de la passe : (poids conversion, poids menus, nb de nœuds, taille Mo)."""
+        if depth > 10:
+            return 0.0, 0.0, 0, 0.0
+        pw, nw, n = self._process_weight(node), self._nav_weight(node), 1
+        for child in node.children:
+            a, b, c, _ = self._plan(child, depth + 1)
+            pw, nw, n = pw + a, nw + b, n + c
+        return pw, nw, n, 0.0
+
+    def _tick(self, phase: int, label: str, weight: float = 0.0,
+              count: Optional[Tuple[int, int]] = None):
+        """Fait avancer la jauge de `weight` et prévient l'interface."""
+        self._done_weight += weight
+        if not self.options.progress_callback:
+            return
+        progress = min(self._done_weight / max(self._total_weight, 0.001), 0.99)
+        head = f"Étape {phase}/{len(self.PHASES)} · {self.PHASES[phase - 1]}"
+        if count:
+            head += f" ({count[0]}/{count[1]})"
+        self.options.progress_callback(progress, f"{head} : {label}" if label else head)
+
     def _increment_file_count(self, count: int = 1):
         """Increment file counter and update session."""
         self._files_generated += count
@@ -141,36 +191,42 @@ class PackBuilder:
         """
         logger.info(f"Building pack: {self.options.title}")
         
-        # Count total steps for progress
-        self._total_steps = self._count_nodes(root) * 3  # Process, generate, finalize
-        self._current_step = 0
-        
+        # Poids total estimé, pour une jauge proportionnelle au travail réel
+        proc_w, nav_w, n_nodes, _ = self._plan(root)
+        self._n_nodes = n_nodes
+        self._node_done = 0
+        self._assemble_w = 0.3 + 0.01 * n_nodes
+        self._zip_w = 0.3
+        self._total_weight = proc_w + nav_w + self._assemble_w + self._zip_w
+        self._done_weight = 0.0
+        self._tick(1, "démarrage")
+
         # Step 1: Process all files (audio/image conversion)
-        self._update_progress("Traitement des fichiers...")
         if not self._process_tree(root):
             return False
-        
+
         # Step 2: Generate missing navigation assets
-        self._update_progress("Génération des éléments de navigation...")
+        self._node_done = 0
         if not self._generate_navigation(root):
             return False
-        
+
         # Step 3: Build story.json structure
-        self._update_progress("Construction de la structure...")
+        self._tick(3, "structure de navigation")
         if not self._build_structure(root):
             return False
-        
+        self._done_weight += self._assemble_w
+
         # Step 4: Set night mode if enabled
         if self.options.night_mode:
             self.story_gen.set_night_mode(True)
         
         # Step 5: Save story.json
-        self._update_progress("Sauvegarde de story.json...")
+        self._tick(3, "sauvegarde de story.json")
         if not self.story_gen.save(self.session.output_dir):
             return False
         
         # Step 6: Create ZIP
-        self._update_progress("Création du fichier ZIP...")
+        self._tick(4, "compression des fichiers")
         zip_path = self._session_manager.get_output_zip_path()
         if not create_pack_zip(self.session.output_dir, zip_path):
             return False
@@ -267,7 +323,9 @@ class PackBuilder:
                         self._increment_file_count()
                     os.remove(temp_img)
         
-        self._update_progress(f"Traitement: {node.display_name}")
+        self._node_done += 1
+        self._tick(1, node.display_name, self._process_weight(node),
+                   (self._node_done, self._n_nodes))
         
         # Process children
         for child in node.children:
@@ -322,7 +380,9 @@ class PackBuilder:
             if node.image_asset:
                 self._increment_file_count()
         
-        self._update_progress(f"Navigation: {display_name}")
+        self._node_done += 1
+        self._tick(2, display_name, self._nav_weight(node),
+                   (self._node_done, self._n_nodes))
         
         # Process children
         for child in node.children:
