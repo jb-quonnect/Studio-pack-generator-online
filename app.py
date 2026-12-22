@@ -326,10 +326,7 @@ def adopt_pack_info(source_sig: str, title: str, description: str = ""):
     st.session_state.pack_info_sig = source_sig
     st.session_state.pack_title = (title or "").strip() or "Mon Pack"
     st.session_state.pack_description = desc[:500]
-    # Les champs gardent leur valeur d'un rerun à l'autre : on les réaligne.
-    for prefix in ("files", "zip", "rss"):
-        st.session_state[f"{prefix}_title_input"] = st.session_state.pack_title
-        st.session_state[f"{prefix}_desc_input"] = st.session_state.pack_description
+    # Les champs sont réalignés par render_pack_settings, avant leur création.
 
 
 def init_session_state():
@@ -545,7 +542,6 @@ def render_file_upload():
 
     # Pack settings
     st.markdown("---")
-    adopt_pack_info("files", "Mon Pack")
     render_pack_settings(key_prefix="files")
 
     if not audio_files:
@@ -914,24 +910,25 @@ def render_pack_settings(key_prefix: str = "files"):
     
     title_key = f'{key_prefix}_title_input'
     desc_key = f'{key_prefix}_desc_input'
-    
-    with col1:
-        new_title = st.text_input(
-            "Titre du pack",
-            value=st.session_state.pack_title,
-            key=title_key
-        )
-        if new_title != st.session_state.pack_title:
-            st.session_state.pack_title = new_title
-    
-    with col2:
-        new_desc = st.text_input(
-            "Description (optionnel)",
-            value=st.session_state.pack_description,
-            key=desc_key
-        )
-        if new_desc != st.session_state.pack_description:
-            st.session_state.pack_description = new_desc
+
+    def _field(col, label, widget_key, state_key):
+        # Les trois onglets ont chacun leur champ, tous liés au même état. Un champ
+        # que l'utilisateur n'a pas touché depuis son dernier affichage suit l'état
+        # (changement de source, saisie faite dans un autre onglet) ; un champ
+        # modifié par l'utilisateur impose sa valeur.
+        seen_key = f'{widget_key}_seen'
+        current = st.session_state[state_key]
+        if widget_key in st.session_state and st.session_state[widget_key] == st.session_state.get(seen_key):
+            st.session_state[widget_key] = current
+        with col:
+            value = st.text_input(label, value=current, key=widget_key)
+        st.session_state[seen_key] = value
+        if value != current:
+            st.session_state[state_key] = value
+
+    _field(col1, "Titre du pack", title_key, 'pack_title')
+    _field(col2, "Description (optionnel)", desc_key, 'pack_description')
+
 
 
 def generate_pack_from_files(audio_files, image_files, state: OrgState):
